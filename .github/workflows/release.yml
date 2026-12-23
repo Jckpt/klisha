@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+
+      # The manifest's version plus the number of this run, such as 0.2.0.7, so that every release has its own.
+      - name: Set the version
+        run: |
+          VERSION="$(jq -r .version build/manifest.json).${{ github.run_number }}"
+          jq --arg version "$VERSION" '.version = $version' build/manifest.json > manifest.tmp
+          mv manifest.tmp build/manifest.json
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Pack
+        run: cd build && zip -r "../klisha-$VERSION.zip" .
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" "klisha-$VERSION.zip" --target "$GITHUB_SHA" --title "Klisha $VERSION" --generate-notes
