@@ -1,0 +1,22 @@
+{
+  "name": "klisha",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp pack",
+    "check": "tsc",
+    "test": "vp test run",
+    "test:online": "ONLINE=1 vp test run --project online",
+    "test:watch": "vp test watch"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "@ui-sdk/core": "^0.1.0-beta.26",
+    "lucide": "^1.96.0",
+    "mediabunny": "^1.66.8",
+    "puppeteer-core": "*",
+    "typescript": "^7.1.2",
+    "vite-plus": "^1.11.1"
+  }
+}
