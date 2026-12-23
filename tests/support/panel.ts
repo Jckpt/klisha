@@ -4,7 +4,7 @@ import type { ElementHandle, Frame, KeyInput, Page } from "puppeteer-core";
 import { expect } from "vite-plus/test";
 import type { Extension } from "./extension.ts";
 
-const LAYER = "clip-trimmer-layer";
+const LAYER = "klisha-layer";
 /** For checking that nothing happens, which leaves nothing to wait for. */
 export const settle = (ms = 300) => new Promise((done) => setTimeout(done, ms));
 export const seconds = (clock: string) => clock.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);

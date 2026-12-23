@@ -4,9 +4,9 @@ chrome.action.onClicked.addListener(async (tab) => {
   try {
     // Where it runs already, the icon starts or ends the picking.
     const toggle = () => {
-      const { clipTrimmer } = globalThis as { clipTrimmer?: () => void };
-      clipTrimmer?.();
-      return Boolean(clipTrimmer);
+      const { klisha } = globalThis as { klisha?: () => void };
+      klisha?.();
+      return Boolean(klisha);
     };
     const frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: toggle });
     const frameIds = frames.filter((f) => !f.result).map((f) => f.frameId);

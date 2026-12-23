@@ -124,7 +124,7 @@ const answers: { [K in keyof Questions]: (m: Questions[K]) => Answers[K] | null 
 if (globalThis.MediaSource && globalThis.SourceBuffer) {
   watch();
   addEventListener("message", (e) => {
-    const question = e.data?.clipTrimmer, port = e.ports[0];
+    const question = e.data?.klisha, port = e.ports[0];
     if (e.source !== window || !port || !Object.hasOwn(answers, question)) return;
     e.stopImmediatePropagation();
     let answer = null;

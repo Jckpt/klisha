@@ -354,7 +354,7 @@ async function orEncode<T>(work: () => Promise<T>, encode: () => Promise<T>): Pr
   const stopped = stopper();
   try { return await work(); } catch (e) {
     stopped();
-    console.debug("Clip Trimmer: encoding, because", e);
+    console.debug("Klisha: encoding, because", e);
     return encode();
   }
 }

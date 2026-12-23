@@ -4,12 +4,12 @@ import type { Answers, Questions } from "../capture.ts";
 export const rest = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Asks `capture.ts`, which runs among the page's own scripts. Null when it has no answer. */
-export function askPage<K extends keyof Questions>(clipTrimmer: K, question: Questions[K]): Promise<Answers[K] | null> {
+export function askPage<K extends keyof Questions>(klisha: K, question: Questions[K]): Promise<Answers[K] | null> {
   return new Promise((done) => {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = ({ data }) => { done(data); port1.close(); };
     setTimeout(done, 5000, null);
-    postMessage({ ...question, clipTrimmer }, "*", [port2]);
+    postMessage({ ...question, klisha }, "*", [port2]);
   });
 }
 

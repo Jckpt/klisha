@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Clip Trimmer",
+  "name": "Klisha",
   "version": "0.2.0",
   "description": "Pick a video on a page, trim it and save it as an MP4 of the size you want.",
   "minimum_chrome_version": "120",

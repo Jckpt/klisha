@@ -3,7 +3,7 @@ import { el } from "./dom.ts";
 import style from "./style.css";
 import { css, seeInside } from "./ui.ts";
 
-export const host = document.createElement("clip-trimmer-layer");
+export const host = document.createElement("klisha-layer");
 host.style.cssText = "all:initial;position:fixed;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:none;overflow:visible;pointer-events:none;color-scheme:light dark;z-index:2147483647";
 host.popover = "manual";
 export const root = host.attachShadow({ mode: "closed" });

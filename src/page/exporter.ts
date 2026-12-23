@@ -15,7 +15,7 @@ export interface Host {
 /** What has been read of the clip: all of it, or only the beginning. */
 interface Seen { start: number; end: number; source: Source }
 
-const debug = (what: string, e: unknown) => console.debug(`Clip Trimmer: ${what}:`, e);
+const debug = (what: string, e: unknown) => console.debug(`Klisha: ${what}:`, e);
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const KINDS: Partial<Record<Codec, RegExp>> = { avc: /avc1/, hevc: /hvc1|hev1/, vp9: /vp0?9/, av1: /av01/ };
 

@@ -2,5 +2,5 @@
 import "./firefox.ts";
 import { toggle } from "./picker.ts";
 
-Object.assign(globalThis, { clipTrimmer: toggle });
+Object.assign(globalThis, { klisha: toggle });
 toggle();

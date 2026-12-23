@@ -92,7 +92,7 @@ describe("the export screen", () => {
       await panel.trim(1, 4);
       await panel.seek(7);
       const seen = await panel.frame.evaluate(async () => {
-        const root = document.querySelector("clip-trimmer-layer")!.shadowRoot!;
+        const root = document.querySelector("klisha-layer")!.shadowRoot!;
         const small = new OffscreenCanvas(32, 18).getContext("2d", { willReadFrequently: true })!;
         const look = () => {
           small.drawImage(root.querySelector<HTMLCanvasElement>(".picture")!, 0, 0, 32, 18);

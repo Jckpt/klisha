@@ -28,7 +28,7 @@ const cssAsText = {
 const script = (name: string, source: string) => ({
   entry: { [name]: `src/${source}.ts` },
   outDir: "build",
-  clean: false, // the folder also holds the manifest and the icons
+  clean: false, // all the scripts and what is in public/ go to the same folder
   format: "iife" as const,
   platform: "browser" as const,
   target: "chrome120",
@@ -59,7 +59,7 @@ export default defineConfig({
     script("engine", "engine/page"),
     script("worker", "engine/worker"),
     script("capture", "capture"),
-    script("background", "background"),
+    { ...script("background", "background"), copy: { from: "public/**/*", to: "build", flatten: false } },
   ],
   fmt: { printWidth: 120 },
   test: {

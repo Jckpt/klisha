@@ -24,7 +24,7 @@ function openCopy(folder: string) {
     const real = Event.prototype.composedPath;
     Event.prototype.composedPath = function () {
       const all = real.call(this);
-      const layer = all.findIndex((n) => (n as Element).localName === "clip-trimmer-layer");
+      const layer = all.findIndex((n) => (n as Element).localName === "klisha-layer");
       return layer > 0 && !all.slice(0, layer).includes(this.currentTarget!) ? all.slice(layer) : all;
     };
   };
@@ -33,7 +33,7 @@ function openCopy(folder: string) {
 
 /** A browser of its own with the extension in it. */
 async function launch() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "clip-trimmer-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "klisha-"));
   const [copy, profile, folder] = ["extension", "profile", "downloads"].map((name) => path.join(home, name)) as [string, string, string];
   openCopy(copy);
   fs.mkdirSync(folder);

@@ -148,7 +148,7 @@ export function openPanel(films: HTMLVideoElement[]) {
     div("footer", div("status", bytes, note, facts, track), recordInstead, cancel, split));
 
   const tips = [closing, sound, ...moving, ...cutting, back].map((b) => b.tip);
-  const card = slot("dialog-content", el("dialog", { tabIndex: -1, ariaLabel: "Clip Trimmer" }, trimming, exporting, next, closing, ...tips));
+  const card = slot("dialog-content", el("dialog", { tabIndex: -1, ariaLabel: "Klisha" }, trimming, exporting, next, closing, ...tips));
 
   // ---- keeping the page out of it ----
 

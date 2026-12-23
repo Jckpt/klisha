@@ -32,7 +32,7 @@ export interface Choice { value: string; label: string }
 let count = 0;
 
 function wire(primitive: Any, first: Options) {
-  const id = `clip-trimmer-${++count}`, parts = new Set<Part>();
+  const id = `klisha-${++count}`, parts = new Set<Part>();
   let options: Options = { ...first, id }, live = false;
   const instance = primitive(options);
 
