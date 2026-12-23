@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "vp pack",
+    "build:firefox": "npm run build && node firefox.mjs",
     "check": "tsc",
     "test": "vp test run",
     "test:online": "ONLINE=1 vp test run --project online",

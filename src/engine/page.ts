@@ -25,15 +25,27 @@ async function cancel() {
   return { fresh };
 }
 
+// Firefox lets only the background script save files, and unlike Chrome it can send that one the file.
+// Asking how it goes also keeps the script from being put to sleep.
+async function viaBackground<T>(message: object): Promise<T> {
+  const { error, answer } = (await chrome.runtime.sendMessage(message)) as { error?: string; answer: T };
+  if (error) throw new Error(error);
+  return answer;
+}
+
 async function save({ name, ask }: { name: string; ask: boolean }) {
   const file = await calls.ask("result", {});
   if (!file) throw new Error("The file is gone. Export it again");
-  const url = URL.createObjectURL(file);
+  const own = Boolean(chrome.downloads), url = own ? URL.createObjectURL(file) : "";
   try {
     // Done only when the file is: a chosen place comes later, and closing this page would cut it short.
-    const id = await chrome.downloads.download({ url, filename: name, saveAs: ask });
+    const id = own
+      ? await chrome.downloads.download({ url, filename: name, saveAs: ask })
+      : await viaBackground<number>({ kind: "download", file, name, ask });
     for (;;) {
-      const [d] = await chrome.downloads.search({ id });
+      const [d] = own
+        ? await chrome.downloads.search({ id })
+        : await viaBackground<chrome.downloads.DownloadItem[]>({ kind: "downloading", id });
       if (!d || d.state === "complete") return;
       if (d.state === "interrupted") throw new Error(d.error || "interrupted");
       await new Promise((r) => setTimeout(r, 200));
@@ -41,7 +53,7 @@ async function save({ name, ask }: { name: string; ask: boolean }) {
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     throw new Error(/cancel/i.test(why) ? "Saving was cancelled" : `The file could not be saved: ${why}`);
-  } finally { URL.revokeObjectURL(url); }
+  } finally { if (own) URL.revokeObjectURL(url); }
 }
 
 addEventListener("message", async (e) => {

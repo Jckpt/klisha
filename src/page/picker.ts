@@ -7,7 +7,9 @@ import { closePanel, openPanel } from "./panel.ts";
 const me = secret(); // which frame this is
 const SCROLL = [" ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
 
-const inner = (n: HTMLElement): ShadowRoot | null => chrome.dom?.openOrClosedShadowRoot(n) ?? n.shadowRoot;
+// Firefox has it on the element.
+const inner = (n: HTMLElement & { openOrClosedShadowRoot?: ShadowRoot | null }): ShadowRoot | null =>
+  chrome.dom?.openOrClosedShadowRoot(n) ?? n.openOrClosedShadowRoot ?? n.shadowRoot;
 function filmsIn(n: Element | ShadowRoot): HTMLVideoElement[] {
   const s = n instanceof HTMLElement ? inner(n) : null;
   return [...(n instanceof HTMLVideoElement ? [n] : []), ...(s ? filmsIn(s) : []), ...[...n.children].flatMap(filmsIn)];

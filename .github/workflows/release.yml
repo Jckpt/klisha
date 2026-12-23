@@ -28,10 +28,16 @@ jobs:
           mv manifest.tmp build/manifest.json
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
+      # Made from build/, so it gets the version set above.
+      - name: Make the Firefox version
+        run: node firefox.mjs
+
       - name: Pack
-        run: cd build && zip -r "../klisha-$VERSION.zip" .
+        run: |
+          (cd build && zip -r "../klisha-chrome-$VERSION.zip" .)
+          (cd firefox-build && zip -r "../klisha-firefox-$VERSION.zip" .)
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$VERSION" "klisha-$VERSION.zip" --target "$GITHUB_SHA" --title "Klisha $VERSION" --generate-notes
+        run: gh release create "v$VERSION" "klisha-chrome-$VERSION.zip" "klisha-firefox-$VERSION.zip" --target "$GITHUB_SHA" --title "Klisha $VERSION" --generate-notes
