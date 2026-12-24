@@ -39,6 +39,8 @@ const PLAIN = {
 const DRAWN = {
   back10: () => drawing(24, ...shapes(RotateCcw), ten()),
   on10: () => drawing(24, ...shapes(RotateCw), ten()),
+  // A mouse with its right button filled in.
+  "right-click": () => drawing(24, svg("rect", { x: 5, y: 2, width: 14, height: 20, rx: 7 }), svg("path", { d: "M5 10h7V2a7 7 0 0 1 7 7v1h-7", fill: "currentColor" })),
   "cut-replay": () => drawing(28, dots(), svg("g", { transform: "translate(5 0)" }, ...shapes(RotateCcw))),
   "cut-start": () => drawing(24, ...scissors()),
   "cut-end": () => drawing(24, svg("g", { transform: "matrix(-1 0 0 1 24 0)" }, ...scissors())),

@@ -3,7 +3,7 @@
   "name": "Klisha",
   "version": "0.2.0",
   "description": "Pick a video on a page, trim it and save it as an MP4 of the size you want.",
-  "minimum_chrome_version": "120",
+  "minimum_chrome_version": "121",
   "icons": {
     "16": "icons/16.png",
     "48": "icons/48.png",
@@ -13,7 +13,21 @@
     "default_title": "Pick a video to trim"
   },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "klisha@jckpt",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
   },
   "permissions": [
     "scripting",

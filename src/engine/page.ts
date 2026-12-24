@@ -1,5 +1,6 @@
 // A hidden page of the extension inside the site's page. It owns the worker that encodes, may read films
 // from any address and saves the result. It obeys only a panel the background script vouches for.
+import { type Download, download } from "./download.ts";
 import { type Engine, type Jobs, type Reply, answer, caller } from "./messages.ts";
 
 let port: MessagePort | null = null;
@@ -25,35 +26,18 @@ async function cancel() {
   return { fresh };
 }
 
-// Firefox lets only the background script save files, and unlike Chrome it can send that one the file.
-// Asking how it goes also keeps the script from being put to sleep.
-async function viaBackground<T>(message: object): Promise<T> {
-  const { error, answer } = (await chrome.runtime.sendMessage(message)) as { error?: string; answer: T };
-  if (error) throw new Error(error);
-  return answer;
-}
-
-async function save({ name, ask }: { name: string; ask: boolean }) {
+async function save({ name, ask }: Omit<Download, "file">) {
   const file = await calls.ask("result", {});
   if (!file) throw new Error("The file is gone. Export it again");
-  const own = Boolean(chrome.downloads), url = own ? URL.createObjectURL(file) : "";
   try {
-    // Done only when the file is: a chosen place comes later, and closing this page would cut it short.
-    const id = own
-      ? await chrome.downloads.download({ url, filename: name, saveAs: ask })
-      : await viaBackground<number>({ kind: "download", file, name, ask });
-    for (;;) {
-      const [d] = own
-        ? await chrome.downloads.search({ id })
-        : await viaBackground<chrome.downloads.DownloadItem[]>({ kind: "downloading", id });
-      if (!d || d.state === "complete") return;
-      if (d.state === "interrupted") throw new Error(d.error || "interrupted");
-      await new Promise((r) => setTimeout(r, 200));
-    }
+    if (chrome.downloads) return await download({ file, name, ask });
+    // Firefox lets only the background script save files, and unlike Chrome it can send that one the file.
+    const error: string = await chrome.runtime.sendMessage({ kind: "save", file, name, ask });
+    if (error) throw new Error(error);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     throw new Error(/cancel/i.test(why) ? "Saving was cancelled" : `The file could not be saved: ${why}`);
-  } finally { if (own) URL.revokeObjectURL(url); }
+  }
 }
 
 addEventListener("message", async (e) => {

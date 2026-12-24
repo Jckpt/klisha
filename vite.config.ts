@@ -17,9 +17,10 @@ const cssAsText = {
       return found && TEXT + found.id.replace(/\.css$/, "");
     },
   },
-  load(id: string) {
+  load(this: { addWatchFile(file: string): void }, id: string) {
     if (!id.startsWith(TEXT)) return null;
-    const css = fs.readFileSync(id.slice(TEXT.length) + ".css", "utf8");
+    const file = id.slice(TEXT.length) + ".css", css = fs.readFileSync(file, "utf8");
+    this.addWatchFile(file);
     return { code: `export default ${JSON.stringify(css)}`, moduleType: "js" as const };
   },
 };
@@ -31,8 +32,9 @@ const script = (name: string, source: string) => ({
   clean: false, // all the scripts and what is in public/ go to the same folder
   format: "iife" as const,
   platform: "browser" as const,
-  target: "chrome120",
-  minify: true,
+  target: "chrome121",
+  minify: !process.env.DEV,
+  env: { DEV: Boolean(process.env.DEV) },
   dts: false,
   plugins: [cssAsText],
   deps: { alwaysBundle: [/./], onlyBundle: false as const },

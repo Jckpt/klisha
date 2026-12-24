@@ -1,8 +1,8 @@
 // Pointing at the page: shows which element is meant and how many films are inside.
 import { order, selector } from "../logic/pick.ts";
-import { el } from "./dom.ts";
+import { el, icon } from "./dom.ts";
 import { PRESS, hide, root, secret, show } from "./layer.ts";
-import { closePanel, openPanel } from "./panel.ts";
+import { type Left, closePanel, leavePanel, openPanel } from "./panel.ts";
 
 const me = secret(); // which frame this is
 const SCROLL = [" ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
@@ -26,7 +26,7 @@ const up = (n: Element) => {
 };
 
 const box = el("div", { className: "target" }), tag = el("div", { className: "tag" }), marks = el("div");
-const help = el("div", { className: "help", textContent: "Click a video or the area around it. ↑ ↓ change the element, Esc quits." });
+const help = el("div", { className: "help" }, el("kbd", { textContent: "Esc" }), "/", icon("right-click"), "to cancel");
 let picking = false, spot: Element | null = null, target: Element | null = null, found: HTMLVideoElement[] = [], point = { x: 0, y: 0 };
 
 const over = (n: Element) => {
@@ -86,6 +86,7 @@ const onMove = (e: MouseEvent) => aim(e.clientX, e.clientY);
 const onLeave = (e: MouseEvent) => { if (!e.relatedTarget) { spot = null; mark(null); } };
 const onPress = (e: Event) => {
   swallow(e);
+  if (e.type === "contextmenu") return cancel();
   if (e.type !== "click") return;
   onMove(e as MouseEvent);
   choose();
@@ -143,4 +144,15 @@ chrome.runtime.onMessage.addListener((m) => { if (m.kind === "stop" && m.except 
 export function toggle() {
   if (closePanel()) return;
   if (picking) stop(); else start();
+}
+
+/** For `npm run dev`: ends this script's work, and has a newer one go on from there. */
+export function leave() {
+  const was = { picking, panel: leavePanel() };
+  stop();
+  return was;
+}
+export function takeOver({ picking, panel }: { picking: boolean; panel: Left | null }) {
+  if (panel) openPanel(panel.films, panel.state);
+  else if (picking) start();
 }

@@ -9,6 +9,9 @@ import { tooltip } from "@ui-sdk/core/tooltip";
 import sheet from "@ui-sdk/core/web.css";
 import { el } from "./dom.ts";
 
+// UI SDK calls this one without its window, which Firefox refuses in an extension's scripts. The page keeps its own.
+window.requestIdleCallback &&= window.requestIdleCallback.bind(window);
+
 // UI SDK types each of its parts on its own, which code that wires any of them cannot use.
 // oxlint-disable-next-line no-explicit-any
 type Any = any;

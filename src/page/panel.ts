@@ -1,5 +1,5 @@
 // The trimming panel. What an event means is decided in `logic/panel.ts`; here it is shown and carried out.
-import { type Act, type Event, type View, exportView, newState, step, view } from "../logic/panel.ts";
+import { type Act, type Event, type State, type View, exportView, newState, step, view } from "../logic/panel.ts";
 import { CODECS, type Codec, NO_SOURCE } from "../logic/plan.ts";
 import { type Icon, el, icon, setIcon, slot } from "./dom.ts";
 import { Exporter } from "./exporter.ts";
@@ -11,12 +11,20 @@ import * as ui from "./ui.ts";
 const NAMES: Record<Codec, string> = { avc: "H.264", hevc: "HEVC", vp9: "VP9", av1: "AV1", vp8: "VP8" };
 const KEYS = ["keydown", "keyup", "keypress"] as const;
 
-let close: (() => void) | null = null;
+let close: (() => void) | null = null, look: (() => Left) | null = null;
 /** Closes the panel. Returns whether there was one. */
 export function closePanel(): boolean {
   const open = close !== null;
   close?.();
   return open;
+}
+
+/** What a panel was doing, for the one that replaces it. */
+export interface Left { films: HTMLVideoElement[]; state: Partial<State> }
+export function leavePanel(): Left | null {
+  const left = look?.() ?? null;
+  closePanel();
+  return left;
 }
 
 const pc = (n: number) => `${n * 100}%`;
@@ -29,8 +37,8 @@ function off(n: HTMLButtonElement | HTMLInputElement, no: boolean) {
 }
 const div = (className: string, ...kids: (Node | string)[]) => el("div", { className }, ...kids);
 
-/** Shows the panel for the first of the films. */
-export function openPanel(films: HTMLVideoElement[]) {
+/** Shows the panel for the first of the films, as it `was` if it has been open before. */
+export function openPanel(films: HTMLVideoElement[], was?: Partial<State>) {
   closePanel();
   let film = films[0]!, state = newState(), alive = true;
   let queued: number | null = null; // where the film has to go after the seek that is on
@@ -359,6 +367,11 @@ export function openPanel(films: HTMLVideoElement[]) {
     card.classList.toggle("refused", live);
     if (live) tell("Not supported", "ban"); else tell(known ? "" : "The video did not load");
     send({ kind: "open", seconds: known ? film.duration : 0, head: known ? film.currentTime : 0, playing: !film.paused, title: document.title, source: { ...NO_SOURCE, width, height } });
+    if (was) {
+      Object.assign(state, was);
+      was = undefined;
+      send({ kind: "refresh" });
+    }
     screen.renew();
     film.requestVideoFrameCallback(function next() { if (wanted()) { screen.renew(); mine.requestVideoFrameCallback(next); } });
     watchRate(film, wanted, (fps) => send({ kind: "source", source: { ...state.source, fps } }));
@@ -367,7 +380,7 @@ export function openPanel(films: HTMLVideoElement[]) {
 
   function shut() {
     alive = false;
-    close = null;
+    close = look = null;
     clearInterval(edge);
     unfollow();
     for (const k of KEYS) removeEventListener(k, onKey, true);
@@ -379,6 +392,10 @@ export function openPanel(films: HTMLVideoElement[]) {
   }
 
   close = shut;
+  look = () => {
+    const { start, end, from, to, exporting, kept, mode, codec, size, lines, fps, share } = state;
+    return { films: [film, ...films.filter((f) => f !== film)], state: { start, end, from, to, exporting, kept, mode, codec, size, lines, fps, share } };
+  };
   show();
   loading.hidden = message.hidden = exporting.hidden = true;
   root.append(card);
