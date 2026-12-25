@@ -14,7 +14,11 @@ pub struct Tab {
     pub url: str = ""
     pub error: str = ""
     pub state: State = State {}
+    pub out: State = State {}
     pub media: Media = Media {}
+    pub glance: Glance = Glance {}
+    /// Whether the film is to start by itself once it is there and its tab shows.
+    pub due: bool = false
     pub open: bool = false
     pub looking: bool = false
     pub has_preview: bool = true
@@ -29,7 +33,7 @@ pub struct Tab {
 
 /// A tab that was just closed, while its place in the row closes too: the how manieth it was, the place of the tab after it,
 /// how it looks, and for how many turns it stays.
-pub struct Gone { pub n: u64, pub at: u64, pub face: (str, Badge, bool), pub left: u64 = 12 }
+pub struct Gone { pub n: u64, pub at: u64, pub face: (str, Badge, Doing), pub left: u64 = 12 }
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -59,7 +63,6 @@ pub enum Msg {
     Typing(bool)
     /// The pointer moves along the timeline or the size bar.
     Slip { at: f64, near: f64 }
-    Reveal
     /// The film is pressed, by the pointer or with the space bar.
     Press { space: bool }
     /// The pointer lets go of it, over the film or not.
@@ -75,6 +78,8 @@ pub enum Msg {
 
 pub struct App {
     pub state: State = State {}
+    /// The film as it was when its export began. That goes on with it, whatever is done to the film meanwhile.
+    pub out: State = State {}
     /// The other tabs, in their order, and the place of this one among all of them.
     pub tabs: Vec<Tab> = []
     pub at: u64 = 0
@@ -99,12 +104,17 @@ pub struct App {
     /// The link or the file this tab is for.
     pub url: str = ""
     pub media: Media = Media {}
+    pub glance: Glance = Glance {}
+    /// Whether the film is to start by itself once it is there and its tab shows.
+    pub due: bool = false
     /// Whether there is a film to trim.
     pub open: bool = false
     pub looking: bool = false
     pub film: Film = Film.Nothing
     /// Whether the player has no picture to show yet.
     pub waiting: bool = false
+    /// Whether the film was just opened and does not show whole yet, so that the dots are seen in its place.
+    pub dim: bool = false
     /// Whether a film or a link is dragged over the window.
     pub dragged: bool = false
     /// Why the film cannot be shown.
@@ -147,7 +157,7 @@ pub struct App {
     /// Where the pointer holds the timeline.
     pub last: f64 = 0.0
     pub near: f64 = 0.0
-    /// Whether the last export is saved and nothing has changed since.
+    /// Whether an export was saved and its tab says so, until that is pressed.
     pub saved: bool = false
     /// Why the link does not open.
     pub error: str = ""
@@ -155,7 +165,6 @@ pub struct App {
     pub load: bool = false
     pub paste: bool = false
     pub browse: bool = false
-    pub reveal: bool = false
     /// Whether the export popup has been drawn, so that the small film can go into it.
     pub drawn: bool = false
 }
@@ -196,11 +205,43 @@ pub fn App.mark(mut a: App) { let list = a.media.skips(a.settings); a.act(.Skips
 
 pub fn App.act(mut a: App, move e: Event) { for x in step(mut a.state, move e) { a.acts.push(x.clone()) } }
 
+/// Tells the export what happened. How it ended is said on the film too.
+pub fn App.tell(mut a: App, move e: Event) {
+    for x in step(mut a.out, move e) { a.acts.push(x.clone()) }
+    if a.out.busy() { return }
+    a.state.error = a.out.error.clone()
+    a.state.made = a.out.made
+}
+
+/// Opens the export, unless one goes on in this tab.
+priv fn App.prepare(mut a: App) {
+    if a.out.busy() { return }
+    a.saved = false
+    a.out.error = ""
+    a.act(.Prepare)
+    // What is to be known of the last one, while the same would come out.
+    if a.out.made is .Some(m) && a.state.planned() == .Some(m.plan) { a.state.note = a.out.note.clone() }
+}
+
+/// Begins the export and goes back to the film.
+priv fn App.export(mut a: App) {
+    if a.out.busy() { return }
+    let s = a.state.clone()
+    let acts = step(mut s, .Export)
+    if !s.busy() { return }
+    a.out = move s
+    for x in acts { a.acts.push(x.clone()) }
+    a.saved = false
+    a.act(.Back)
+}
+
 /// Whether it names a file on the disk.
 pub fn is_file(text: str) -> bool { text.starts_with("/") }
 
 /// Reads what the tab is for, or says why it cannot be read.
 pub fn App.begin(mut a: App) {
+    a.glance = Glance {}
+    a.due = false
     a.load = is_link(a.url) || is_file(a.url)
     a.error = if a.load { "" } else { NOT_LINK.clone() }
 }
@@ -214,7 +255,8 @@ pub fn update(mut a: App, move msg: Msg) {
             a.menu = .None
             if e is .Grab { at, .. } { a.last = at; a.peek = .None }
             if !(e is .Size(_)) { a.typing = false }
-            a.saved = false
+            if e is .Export { a.export(); return }
+            if e is .Prepare { a.prepare(); return }
             let played = a.state.playing
             let toggles = e is .Toggle
             a.act(move e)
@@ -224,7 +266,7 @@ pub fn update(mut a: App, move msg: Msg) {
         .Browse => a.browse = true
         .Tab(m) => a.moves.push(m)
         .Leave => {
-            if a.menu is .Some(_) { a.menu = .None } else if a.page is .Some(.Of(p)) { a.page = .Some(p.page()) } else if a.page is .Some(_) { a.page = .None } else if a.full { a.full = false } else if a.state.exporting { if !a.state.busy() { update(mut a, .Do(.Back)) } } else if a.trims { update(mut a, .Trim) }
+            if a.menu is .Some(_) { a.menu = .None } else if a.page is .Some(.Of(p)) { a.page = .Some(p.page()) } else if a.page is .Some(_) { a.page = .None } else if a.full { a.full = false } else if a.state.exporting { update(mut a, .Do(.Back)) } else if a.trims { update(mut a, .Trim) }
         }
         .Settings(page) => a.page = page
         .Prefer { pref, to } => {
@@ -259,7 +301,6 @@ pub fn update(mut a: App, move msg: Msg) {
             a.near = near
             if at > 0.0 && at < 1.0 { a.act(.Pull { at, near }) }
         }
-        .Reveal => a.reveal = true
         // A key that is held is pressed again and again.
         .Press { space } => if a.press is .None { a.press = .Some(Press { space }) }
         .Lift { over } => a.lift(over)

@@ -35,6 +35,8 @@ pub struct Stream {
 @derive(Eq, Show)
 pub struct Media {
     pub title: str = ""
+    /// Where its site has a picture of it.
+    pub picture: str = ""
     pub duration: f64 = 0.0
     pub streams: Vec<Stream> = []
     pub source: Source = Source {}
@@ -209,7 +211,7 @@ priv fn stream_of(f: std.json.Value) -> Option<Stream> {
 pub fn Media.parse(bytes: [u8]) -> Media fails { Fault } {
     let root = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { .. } => fail .Garbled }
     if flag_at(root, "is_live") { fail .Live }
-    let m = Media { title: text_at(root, "title"), duration: num_at(root, "duration") }
+    let m = Media { title: text_at(root, "title"), picture: text_at(root, "thumbnail"), duration: num_at(root, "duration") }
     if root.get_view("formats") is .Some(list) {
         for i in 0..list.len() {
             if list.at_view(i) is .Some(f) {
@@ -234,6 +236,35 @@ pub fn Media.parse(bytes: [u8]) -> Media fails { Fault } {
 }
 
 priv fn said_num(v: std.json.Value, key: str) -> f64 { std.num.parse_f64(text_at(v, key)) ?? 0.0 }
+
+/// What is known of a film long before yt-dlp has read its link: its name, and where a picture of it is.
+@derive(Eq, Show)
+pub struct Glance {
+    pub name: str = ""
+    pub picture: str = ""
+    /// Whether the site has answered.
+    pub told: bool = false
+}
+
+/// Where YouTube says that about a link of its own.
+pub fn about(url: str) -> str {
+    let out = "https://www.youtube.com/oembed?format=json&url="
+    for b in std.bytes.of_str(url.trim()) {
+        let c = b.to_u32()
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { out.push(std.text.from_utf8_lossy([b])) } else {
+            let hex = "0123456789ABCDEF"
+            let (h, l) = (b.to_u64() / 16, b.to_u64() % 16)
+            out.push("%"); out.push(hex[h..h + 1]); out.push(hex[l..l + 1])
+        }
+    }
+    out
+}
+
+/// Its answer. The picture it names has black above and below, and beside it there is one without.
+pub fn Glance.parse(text: str) -> Glance {
+    let root = std.json.Value.parse(text) catch { std.json.Bad { .. } => return Glance { told: true } }
+    Glance { name: text_at(root, "title"), picture: text_at(root, "thumbnail_url").replace("/hqdefault.", "/mqdefault."), told: true }
+}
 
 /// The name of a file without its folder.
 pub fn file_title(path: str) -> str { (path.rsplit_once("/") catch { NotFound { .. } => return path.clone() }).after.clone() }

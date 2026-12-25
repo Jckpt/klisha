@@ -57,6 +57,8 @@ pub struct State {
     pub trim: bool = false
     pub stage: Stage = Stage.Idle
     pub done: f64 = 0.0
+    /// How much of all of it was done when it failed, from 0 to 1.
+    pub reached: f64 = 0.0
     pub plan: Plan = Plan {}
     pub tries: u64 = 0
     pub made: Option<Made> = .None
@@ -99,7 +101,6 @@ pub enum Event {
     Taken
     Encoded(f64)
     Failed(str)
-    Cancel
 }
 
 /// What the app has to do next.
@@ -110,7 +111,6 @@ pub enum Act {
     Pause
     Take
     Encode
-    Cancel
     Save(str)
 }
 
@@ -326,8 +326,7 @@ pub fn step(mut s: State, move e: Event) -> Vec<Act> {
             follow(mut s, before)
         }
         .Progress(at) => { if s.busy() { s.done = std.num.clamp(at, s.done, 1.0) } }
-        .Cancel => { if s.busy() { acts.push(.Cancel); stop(mut s, "") } }
-        .Failed(why) => { if s.busy() { stop(mut s, if why.len() > 0 { why } else { "The video could not be encoded" }) } }
+        .Failed(why) => { if s.busy() { s.reached = s.progress().1; stop(mut s, if why.len() > 0 { why } else { "The video could not be encoded" }) } }
         .Taken => {
             if !(s.stage is .Take) { return acts }
             if s.planned() is .Some(p) { encode(mut s, mut acts, p) } else { let why = s.problem(); stop(mut s, why) }
@@ -463,7 +462,6 @@ priv fn edit(mut s: State, mut acts: Vec<Act>, move e: Event) {
         .Export => {
             if s.problem().len() > 0 { return }
             let .Some(p) = s.planned() else { return }
-            pause(mut s, mut acts)
             s.plan = p
             s.tries = 1
             s.error = ""

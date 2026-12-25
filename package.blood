@@ -5,9 +5,9 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["klisha_*"]
         macos: Link {
-            c_sources: ["src/system/mac/player.m", "src/system/mac/film.m"]
+            c_sources: ["src/system/mac/player.m", "src/system/mac/film.m", "src/system/mac/dusk.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "IOSurface", "OpenGL", "QuartzCore", "UniformTypeIdentifiers"]
+            frameworks: ["AppKit", "IOSurface", "Metal", "OpenGL", "QuartzCore", "UniformTypeIdentifiers"]
         }
     } }
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]

@@ -22,7 +22,7 @@ priv fn opened(seconds: f64) -> State {
 
 priv fn kinds(acts: Vec<Act>) -> str {
     let out = ""
-    for a in acts { out.push(match a { .Seek(_) => "seek ", .Play => "play ", .Pause => "pause ", .Take => "take ", .Encode => "encode ", .Cancel => "cancel ", .Save(_) => "save " }) }
+    for a in acts { out.push(match a { .Seek(_) => "seek ", .Play => "play ", .Pause => "pause ", .Take => "take ", .Encode => "encode ", .Save(_) => "save " }) }
     out
 }
 
@@ -333,4 +333,16 @@ test "every tab can be reached and closed, however many there are" {
 
 test "a time that is looked for has hundredths" {
     assert stamp(0.09) == "00:00,09" && stamp(83.456) == "01:23,46" && stamp(3723.0) == "1:02:03,00"
+}
+
+test "more dots are lit where it is denser, and a tab fills from its left" {
+    let last: u64 = 0
+    for k in 0..=8 {
+        let n: u64 = 0
+        for i in 0..64 { if lit(i % 8, i / 8, k.to_f32() / 8.0) { n += 1 } }
+        assert n == k * 8 && n >= last
+        last = n
+    }
+    assert filled(0.0, 200.0, 44.0, 1.0) == 0.0 && filled(1.0, 200.0, 44.0, 199.0) == 1.0
+    assert filled(0.5, 200.0, 44.0, 10.0) == 1.0 && filled(0.5, 200.0, 44.0, 190.0) == 0.0
 }

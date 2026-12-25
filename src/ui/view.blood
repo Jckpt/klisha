@@ -247,6 +247,9 @@ priv fn draw_trim(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
     }
 }
 
+/// What can be read on the colour of a marked part: grey is lost on all of them.
+priv fn on_ad(ad: Ad) -> u32 { if ad is .Reminder { INK } else { BACK } }
+
 /// The timeline with the clip in a white frame, and where the film stands.
 priv fn paint_cut(mut v: ui.View<Msg>, s: State, w: f32) {
     let span = std.num.max(s.to - s.from, 0.001)
@@ -257,7 +260,13 @@ priv fn paint_cut(mut v: ui.View<Msg>, s: State, w: f32) {
         bar(mut v, a, 0.0, b - a, CUT_H, CLIP, 0.0)
         ads(mut v, s, s.from, s.to, 0.0, s.duration, 0.0, w, CUT_H, 0.4)
         chapters(mut v, s, s.from, s.to, 0.0, w, CUT_H, BACK)
-        for (at, big) in s.ticks() { let high: f32 = if big { 9.0 } else { 4.0 }; bar(mut v, at.to_f32() * w - 0.5, CUT_H - 4.0 - high, 1.0, high, if big { SOFT } else { MARK }, 0.0) }
+        for (at, big) in s.ticks() {
+            let high: f32 = if big { 9.0 } else { 4.0 }
+            let ink: u32 = if big { 0xc0c0c0 } else { 0x858585 }
+            // The last one lies on top.
+            for k in s.source.skips { if s.from + at * span >= k.start && s.from + at * span < k.end { ink = on_ad(k.ad) } }
+            bar(mut v, at.to_f32() * w - 0.5, CUT_H - 4.0 - high, 1.0, high, ink, 0.0)
+        }
         bar(mut v, a, 0.0, b - a, 2.0, LIGHT, 0.0)
         bar(mut v, a, CUT_H - 2.0, b - a, 2.0, LIGHT, 0.0)
         // Round on the outside only.
@@ -350,7 +359,7 @@ priv fn draw_stage(mut v: ui.View<Msg>, a: App, radius: f32) {
         }
     }
     // Most waits are too short to be worth a sign.
-    if v.spring("waited", if a.waiting { 1.0 } else { 0.0 }, WAIT) > 0.95 && a.waiting {
+    if v.spring("waited", if a.waiting && !a.dim { 1.0 } else { 0.0 }, WAIT) > 0.95 && a.waiting {
         let middle = v.style(ui.Style { overlay: true, blocks_input: false })
         v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, style: middle }) { mut v => waits(mut v) }
         return
@@ -372,8 +381,8 @@ const SIDE: f32 = 16.0
 
 /// The film on the whole screen. What lies on it goes away when it plays and the pointer rests.
 priv fn draw_full(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
-    draw_stage(mut v, a, 0.0)
     let shown = std.num.min(v.spring("bar", if a.alone && a.page is .None && !a.louder { 0.0 } else { 1.0 }, BLINK), 1.0)
+    draw_stage(mut v, a, 0.0)
     draw_words(mut v, a, a.covered(shown))
     draw_over(mut v, mut hint, a, shown, 0.0)
 }
@@ -534,7 +543,8 @@ const ENDS: f32 = CUTS + PAD + SAVES + PAD
 priv fn draw_ends(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
     let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: v.width() - ENDS, top: PAD, right: PAD, bottom: 0.0 } })
     let button = ui.Style { bg: .Some(rgb(MUTED)), hover_bg: .Some(rgb(0x3d3d3d)), pressed_bg: .Some(rgb(0x4a4a4a)), color: .Some(rgb(INK)), radius: ROUND, opacity: if a.open { 1.0 } else { 0.4 } }
-    let look = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), ..button })
+    let ready = a.open && !a.out.busy()
+    let look = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), opacity: if ready { 1.0 } else { 0.4 }, ..button })
     let light: Option<ui.Color> = .Some(rgb(LIGHT))
     let none = ui.Font.sized(0.0, ui.FACE_REGULAR)
     let bare = v.style(if a.trims && a.open { ui.Style { font: none, bg: light, hover_bg: .Some(rgb(0xcfcfcf)), pressed_bg: .Some(rgb(0xbdbdbd)), ..button } } else { ui.Style { font: none, ..button } })
@@ -546,7 +556,7 @@ priv fn draw_ends(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
             v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); draw_icon(mut v, .Trim, 18.0, rgb(if !a.open { 0x6a6a6a } else if a.trims { BACK } else { INK })) }
         }
         v.button_box("export", "Export", .Fixed(SAVES), .Fixed(ENDS_H), look, .Do(.Prepare))
-        if !a.open { v.describe(ui.DISABLED, "") }
+        if !ready { v.describe(ui.DISABLED, "") }
     }
 }
 
@@ -684,42 +694,31 @@ priv fn draw_export(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
     let small = plain(mut v, 12.0, ui.FACE_REGULAR, SOFT)
     let bad = plain(mut v, 12.0, ui.FACE_REGULAR, 0xff6467)
     let big = plain(mut v, 18.0, ui.FACE_SEMIBOLD, INK)
-    let busy = s.busy()
     let problem = s.problem()
     let wrong = if s.error.len() > 0 { brief(s.error, 170) } else { problem.clone() }
     v.col("center", ui.Box { w: .Fixed(EXPORT_W), h: .Fixed(EXPORT_H), gap: GAP }) { mut v =>
         v.row("header", ui.Box { h: .Fixed(ROW), align: .Center, gap: 8.0 }) { mut v =>
-            tabs(mut v, EXPORT_W - ROW - 8.0, !busy, [("Original", s.mode is .Original, .Do(.Pick(.Original))), ("File size", s.mode is .Size, .Do(.Pick(.Size))), ("Custom", s.mode is .Custom, .Do(.Pick(.Custom)))])
-            tool(mut v, mut hint, v.width() / 2.0 + EXPORT_W / 2.0 - 16.0, v.height() / 2.0 - EXPORT_H / 2.0, "close", "Close (Esc)", .Close, !busy, .Leave)
+            tabs(mut v, EXPORT_W - ROW - 8.0, true, [("Original", s.mode is .Original, .Do(.Pick(.Original))), ("File size", s.mode is .Size, .Do(.Pick(.Size))), ("Custom", s.mode is .Custom, .Do(.Pick(.Custom)))])
+            tool(mut v, mut hint, v.width() / 2.0 + EXPORT_W / 2.0 - 16.0, v.height() / 2.0 - EXPORT_H / 2.0, "close", "Close (Esc)", .Close, true, .Leave)
         }
         // What is said below is taller than the buttons beside it: by 6 above them, and by 6 below.
         v.row("pair", ui.Box { h: .Fixed(152.0 - 6.0), gap: 16.0 }) { mut v =>
             let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius: 6.0 })
             v.rect("thumbnail", ui.Box { w: .Fixed(270.0), h: .Fixed(152.0), style: black })
-            let faded = v.style(ui.Style { opacity: if busy { 0.5 } else { 1.0 } })
-            v.col("options", ui.Box { w: .Fixed(290.0), h: .Fixed(152.0), gap: if s.mode is .Size { 28.0 } else { 5.0 }, style: faded }) { mut v =>
+            v.col("options", ui.Box { w: .Fixed(290.0), h: .Fixed(152.0), gap: if s.mode is .Size { 28.0 } else { 5.0 } }) { mut v =>
                 if s.mode is .Size { draw_size(mut v, a, 290.0) } else { draw_options(mut v, a, 290.0) }
             }
         }
         v.row("footer", ui.Box { h: .Fixed(6.0 + ROW + 6.0), align: .Center, gap: 8.0 }) { mut v =>
             v.col("status", ui.Box { gap: 4.0 }) { mut v =>
-                if busy {
-                    let (doing, done) = s.progress()
-                    v.text("note", "${doing}: ${whole(done * 100.0)}%", small)
-                    let track = v.style(ui.Style { bg: .Some(rgb(MUTED)), radius: 2.0 })
-                    let w: f32 = 440.0
-                    v.stack("track", ui.Box { w: .Fixed(w), h: .Fixed(4.0), style: track }) { mut v => bar(mut v, 0.0, 0.0, w * done.to_f32(), 4.0, 0xe5e5e5, 2.0) }
-                } else if wrong.len() > 0 {
+                if wrong.len() > 0 {
                     v.text("wrong", wrong, bad)
                 } else {
                     v.text("bytes", s.bytes(), big)
                     v.text("facts", if s.note.len() > 0 { s.note.clone() } else { s.facts() }, small)
                 }
             }
-            if busy { push(mut v, "cancel", "Cancel", 80.0, false, true, .Do(.Cancel)) } else {
-                if a.saved { push(mut v, "reveal", "Show in Finder", 116.0, false, true, .Reveal) }
-                push(mut v, "save", "Export", 80.0, true, problem.len() == 0, .Do(.Export))
-            }
+            push(mut v, "save", "Export", 80.0, true, problem.len() == 0, .Do(.Export))
         }
     }
 }
@@ -866,11 +865,19 @@ priv fn popup(mut v: ui.View<Msg>, w: f32, h: f32, room: f32, listing: bool, bod
     }
 }
 
-/// What a tab says of itself: its name, its sign, and whether it exports. That it still opens is said on the place of the film.
-priv fn face_of(open: bool, looking: bool, busy: bool, url: str, name: str) -> (str, Badge, bool) {
-    if !open && !looking { return ("New tab", .Icon(.Plus), false) }
+/// What the export of a tab does, with how much of it is done, from 0 to 1.
+@derive(Copy, Eq, Show)
+pub enum Doing { Nothing, Exports(f64), Saved, Failed(f64) }
+
+priv fn doing(out: State, saved: bool) -> Doing {
+    if out.busy() { .Exports(out.progress().1) } else if out.error.len() > 0 { .Failed(out.reached) } else if saved { .Saved } else { .Nothing }
+}
+
+/// What a tab says of itself: its name, its sign, and its export. That it still opens is said on the place of the film.
+priv fn face_of(open: bool, looking: bool, doing: Doing, url: str, name: str) -> (str, Badge, Doing) {
+    if !open && !looking { return ("New tab", .Icon(.Plus), .Nothing) }
     let at = if is_file(url) { file_title(url) } else { url.replace("https://", "").replace("http://", "").replace("www.", "") }
-    (if open { name.clone() } else { at }, badge_of(url), busy)
+    (if name.len() > 0 { name.clone() } else { at }, badge_of(url), doing)
 }
 
 /// The sign of a tab: an icon, or that of the site its film is from.
@@ -890,7 +897,7 @@ pub fn App.sign_of(a: App, site: str) -> Option<ui.ImageId> {
     .None
 }
 
-pub fn Tab.face(t: Tab) -> (str, Badge, bool) { face_of(t.open, t.looking || t.load, t.state.busy(), t.url, t.state.name) }
+pub fn Tab.face(t: Tab) -> (str, Badge, Doing) { face_of(t.open, t.looking || t.load, doing(t.out, t.saved), t.url, if t.open { t.state.name } else { t.glance.name }) }
 
 const TAB_W: f32 = 212.0
 const TAB_H: f32 = 30.0
@@ -969,7 +976,7 @@ priv fn draw_tabs(mut v: ui.View<Msg>, a: App) {
             let on = i == a.at
             let part = if whole { 1.0 } else { std.num.clamp(born - (if on { a.id } else { a.tabs[k].work.tab }).to_f32() + 1.0, 0.0, 1.0) }
             let w = if on { r.on } else { r.w }
-            draw_tab(mut v, a, "tab${i}", .Some(i), w, part, on, if on { face_of(a.open, a.looking || a.load, a.state.busy(), a.url, a.state.name) } else { a.tabs[k].face() })
+            draw_tab(mut v, a, "tab${i}", .Some(i), w, part, on, if on { face_of(a.open, a.looking || a.load, doing(a.out, a.saved), a.url, if a.open { a.state.name } else { a.glance.name }) } else { a.tabs[k].face() })
             x += (w + TAB_GAP) * part
             // A line between two that have no ground of their own.
             let bare = i + 1 < end && i != a.at && i + 1 != a.at && lit != .Some(i) && lit != .Some(i + 1)
@@ -989,9 +996,41 @@ priv fn draw_badge(mut v: ui.View<Msg>, a: App, badge: Badge) {
     }
 }
 
+/// Fills a tab as far as its export is, in red where that failed. Says whether there is anything to fill.
+priv fn draw_fill(mut v: ui.View<Msg>, w: f32, doing: Doing) -> bool {
+    let (part, hex) = match doing { .Exports(done) => (done, 0x484848u32), .Failed(done) => (done, 0x5a2224u32), _ => return false }
+    // It goes on evenly, though the programs say only now and then how far they are.
+    let part = v.spring("filled", part.to_f32(), POUR)
+    let round = v.style(ui.Style { radius: 8.0, clip_children: true })
+    v.stack("fill", ui.Box { h: .Fill, style: round }) { mut v =>
+        v.decorative()
+        dots(mut v, ui.Rect.new(0.0, 0.0, w, TAB_H), rgb(hex)) { x, _ => filled(part, w, 44.0, x) }
+    }
+    true
+}
+
+priv const POUR: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.4, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.4, bounce: 0.0 } }
+
+/// The name of a tab. A long one fades out, whatever is behind it: its end is cut into slices, each fainter than the one before.
+priv fn draw_name(mut v: ui.View<Msg>, name: str, w: f32, hex: u32) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let slices: u64 = 8
+    let whole = std.num.max(w - 24.0, 0.0)
+    let slice = (w - whole) / slices.to_f32()
+    v.row("name", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        for i in 0..=slices {
+            let (x, wide) = if i == 0 { (0.0f32, whole) } else { (whole + (i - 1).to_f32() * slice, slice) }
+            let alpha = 1.0 - i.to_f32() / (slices + 1).to_f32()
+            v.stack("${i}", ui.Box { w: .Fixed(wide), h: .Fill, style: clip }) { mut v =>
+                let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(-x, 0.0, 2000.0, 17.0), color: ui.Color.from_rgb(hex, alpha), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Left), pin_y: .Center })
+            }
+        }
+    }
+}
+
 /// The tab at `i`, or one that closes, of which only a `part` is there.
-priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, i: Option<u64>, whole: f32, part: f32, on: bool, face: (str, Badge, bool)) {
-    let (name, badge, busy) = face
+priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, i: Option<u64>, whole: f32, part: f32, on: bool, face: (str, Badge, Doing)) {
+    let (name, badge, doing) = face
     let w = whole * part
     let over = i is .Some(_) && v.hover_within(v.scope_id().child(key))
     let ground: u32 = if on { 0x212121 } else if over { 0x171717 } else { BACK }
@@ -1001,29 +1040,35 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, i: Option<u64>, whole: f
         if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         // The narrow ones have only their sign, and the open one only its cross.
         let rest: f32 = 17.0 + 8.0 + 8.0 + 28.0
-        let words = std.num.max(w - rest, 0.0)
         let small = whole - rest <= 8.0
+        // While it exports, how far it is stands in the place of the cross, until the pointer comes for that.
+        let counted: Option<f64> = if doing is .Exports(done) && !over && whole >= rest + 20.0 { .Some(done) } else { .None }
+        let words = std.num.max(w - rest - (if counted is .Some(_) { 18.0 } else { 0.0 }), 0.0)
+        let full = draw_fill(mut v, w, doing)
         let sides = v.style(ui.Style { clip_children: true, pad: ui.Insets { left: if small { std.num.max((w - 17.0) / 2.0, 0.0) } else { 9.0 }, top: 0.0, right: 0.0, bottom: 0.0 } })
         v.row("over", ui.Box { h: .Fill, align: .Center, gap: 8.0, style: sides }) { mut v =>
             v.decorative()
             v.row("sign", ui.Box { w: .Fixed(17.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 if small && on { return }
-                if busy { ui.kit.spinner(mut v, "busy", 14.0, rgb(SOFT)) } else { draw_badge(mut v, a, badge) }
+                match doing {
+                    .Saved => draw_icon(mut v, .Check, 16.0, rgb(INK))
+                    .Failed(_) => draw_icon(mut v, .Wrong, 15.0, rgb(0xff6467))
+                    _ => draw_badge(mut v, a, badge)
+                }
             }
             if !small && words > 0.0 {
-                let clip = v.style(ui.Style { clip_children: true })
-                let font = plain(mut v, 13.0, ui.FACE_REGULAR, if on { INK } else { SOFT })
-                v.stack("name", ui.Box { w: .Fixed(words), h: .Fill, style: clip }) { mut v =>
-                    v.row("text", ui.Box { w: .Fixed(2000.0), h: .Fill, align: .Center }) { mut v => v.text("words", name, font) }
-                    // A long name fades out.
-                    let out = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: words - 24.0, top: 0.0, right: 0.0, bottom: 0.0 } })
-                    let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(ground, 0.0), to: rgb(ground), vertical: false }) })
-                    v.row("end", ui.Box { h: .Fill, style: out }) { mut v => v.rect("fade", ui.Box { w: .Fixed(24.0), h: .Fill, style: fade }) }
-                }
+                draw_name(mut v, name, words, if on || full { INK } else { SOFT })
+            }
+        }
+        if counted is .Some(done) {
+            let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: std.num.max(w - 49.0, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } })
+            v.row("counted", ui.Box { h: .Fill, align: .Center, style: place }) { mut v =>
+                let font = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Right), color: .Some(rgb(if on { INK } else { 0xc8c8c8 })) })
+                v.row("room", ui.Box { w: .Fixed(40.0), justify: .End }) { mut v => v.text("part", "${(done * 100.0).to_u64()}%", font) }
             }
         }
         // Not before there is room for it beside the sign.
-        if i is .Some(i) && w >= (if small { 20.0 } else { 52.0 }) && (on || (over && !small)) {
+        if counted is .None && i is .Some(i) && w >= (if small { 20.0 } else { 52.0 }) && (on || (over && !small)) {
             let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: if small { (w - 20.0) / 2.0 } else { w - 26.0 }, top: 5.0, right: 0.0, bottom: 0.0 } })
             v.col("shut", ui.Box { h: .Fill, style: place }) { mut v =>
                 v.stack("cross", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
@@ -1036,16 +1081,38 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, i: Option<u64>, whole: f
     }
 }
 
+/// One half of the box with the ways to open a film. What lights up is as far from the edge on every side, and its corners fit.
+priv fn draw_way(mut v: ui.View<Msg>, key: str, label: str, icon: Icon, move msg: Msg) {
+    let near: f32 = 4.0
+    let inside = v.style(ui.Style { pad: ui.Insets.all(near) })
+    v.col(key, ui.Box { w: .Fixed(140.0), h: .Fill, style: inside }) { mut v =>
+        v.stack("half", ui.Box { h: .Fill }) { mut v =>
+            let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x2e2e2e)), pressed_bg: .Some(rgb(0x3a3a3a)), radius: ROUND - near, font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
+            v.button_box("press", label, .Fill, .Fill, look, move msg)
+            v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                v.decorative()
+                draw_icon(mut v, icon, 16.0, rgb(INK))
+                v.text("words", label, plain(mut v, 13.0, ui.FACE_MEDIUM, INK))
+            }
+        }
+    }
+}
+
 /// Where the film will be in a tab with nothing in it yet: the two ways to open one.
 priv fn draw_ways(mut v: ui.View<Msg>, a: App) {
     let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius: ROUND })
     v.rect("stage", ui.Box { h: .Fill, style: black })
-    if a.dragged { return }
-    v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
-        if a.looking || a.load { waits(mut v); return }
-        v.col("ways", ui.Box { w: .Fixed(168.0), gap: 8.0 }) { mut v =>
-            push(mut v, "paste", "Paste link", 168.0, false, true, .Paste)
-            push(mut v, "browse", "Open file", 168.0, false, true, .Browse)
+    // Smoke lies on it, which `dusk.m` draws, so what is to be seen lies over all.
+    if a.dragged || a.looking || a.load { return }
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0, style: over }) { mut v =>
+        let both = v.style(ui.Style { bg: .Some(rgb(0x141414)), border: .Some(rgb(0x3a3a3a)), border_w: 1.0, radius: ROUND })
+        v.stack("ways", ui.Box { w: .Fixed(280.0), h: .Fixed(44.0) }) { mut v =>
+            v.stack("ground", ui.Box { h: .Fill, style: both }) { mut v => bar(mut v, 139.5, 13.0, 1.0, 18.0, 0x3a3a3a, 0.0) }
+            v.row("two", ui.Box { h: .Fill }) { mut v =>
+                draw_way(mut v, "paste", "Paste link", .Link, .Paste)
+                draw_way(mut v, "browse", "Open file", .Folder, .Browse)
+            }
         }
         if a.error.len() == 0 { return }
         let said = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(0xffab1a)) })

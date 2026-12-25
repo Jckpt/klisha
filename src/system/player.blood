@@ -15,6 +15,8 @@ pub service Player {
     fn why() -> str
     /// Puts the film where the screen wants it, at a volume from 0 to 1 and `speed` times as fast as it is, in a window that keeps its shape.
     fn show(screen: Screen, volume: f64, speed: f64)
+    /// Until a film shows there is smoke in its place. A picture on the web comes out of it, or none when the name is empty.
+    fn dusk(tab: u64, picture: str)
     /// Puts a small picture `left` from the left side of the window and `foot` above its bottom, or takes it away.
     fn peek(left: f64, foot: f64, tile: Option<Tile>)
     fn play(on: bool)
@@ -25,8 +27,6 @@ pub service Player {
 pub service Desk {
     /// Copies a file to Downloads, with its subtitles beside it if there are any.
     fn save(file: str, words: str, name: str) fails { Fault }
-    /// Shows the last saved file in the Finder.
-    fn reveal()
     fn clipboard() -> str
     /// Asks for a film on the disk. Empty when the person changed their mind.
     fn choose() -> str
@@ -42,6 +42,8 @@ pub service Desk {
     fn space() -> bool
     /// The sign of a site, `SIGN` wide and high in RGBA, or nothing while there is none. The first call has it fetched.
     fn sign(site: str) -> Vec<u8>
+    /// What the web says at a place, or nothing while it has not answered. The first call asks.
+    fn page(at: str) -> str
 }
 
 pub const SIGN: u64 = 32
@@ -74,6 +76,8 @@ pub struct Seen {
     pub alone: bool = false
     /// Whether the window has the look of the full screen.
     pub filled: bool = false
+    /// Whether the film was opened and does not show whole yet.
+    pub dim: bool = false
 }
 
 pub layer Player.Live: Player needs { Mac } {
@@ -88,10 +92,10 @@ pub layer Player.Live: Player needs { Mac } {
     fn close() { Mac.close() }
     fn seen() -> Seen {
         let film: Film = match Mac.state() { 0 => .Nothing, 1 => .Loading, 2 => .Ready, _ => .Broken }
-        let filled = Mac.filled() == 1
-        if film != .Ready { return Seen { film, waiting: film == .Loading, filled } }
+        let (filled, dim) = (Mac.filled() == 1, Mac.dim() == 1)
+        if film != .Ready { return Seen { film, waiting: film == .Loading, filled, dim } }
         let seeking = Mac.seeking() == 1
-        Seen { film, seeking, waiting: seeking || Mac.waiting() == 1, playing: Mac.playing() == 1, at: Mac.time(), duration: Mac.duration(), width: Mac.width(), height: Mac.height(), alone: Mac.alone() == 1, filled }
+        Seen { film, seeking, waiting: seeking || Mac.waiting() == 1, playing: Mac.playing() == 1, at: Mac.time(), duration: Mac.duration(), width: Mac.width(), height: Mac.height(), alone: Mac.alone() == 1, filled, dim }
     }
     fn show(screen: Screen, volume: f64, speed: f64) {
         // Ears hear equal steps when the squares are even.
@@ -99,6 +103,7 @@ pub layer Player.Live: Player needs { Mac } {
         Mac.speed(speed)
         Mac.place(match screen { .Hidden => 0, .Trim => 1, .Export => 2, .Full => 3 })
     }
+    fn dusk(tab: u64, picture: str) { Mac.dusk(tab.to_i64(), picture) }
     fn peek(left: f64, foot: f64, tile: Option<Tile>) {
         let t = tile ?? Tile { width: 1.0, height: 1.0 }
         let (w, h) = t.size()
@@ -112,7 +117,6 @@ pub layer Desk.Live: Desk needs { Mac } {
     fn save(file: str, words: str, name: str) fails { Fault } {
         if Mac.save(file, words, name) != 1 { fail .Unsaved }
     }
-    fn reveal() { Mac.reveal() }
     fn clipboard() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
         let n = Mac.paste(mut room).to_u64()
@@ -128,6 +132,11 @@ pub layer Desk.Live: Desk needs { Mac } {
     fn sign(site: str) -> Vec<u8> {
         let room: Vec<u8> = Vec.filled(SIGN * SIGN * 4, 0)
         if Mac.sign(site, mut room) == 1 { room } else { [] }
+    }
+    fn page(at: str) -> str {
+        let room: Vec<u8> = Vec.filled(16384, 0)
+        let n = Mac.page(at, mut room).to_u64()
+        std.text.from_utf8_lossy(room[0..n])
     }
     fn middle() -> Option<Spot> { if Mac.middle() == 1 { .Some(Spot { x: Mac.middle_x().to_f32(), y: Mac.middle_y().to_f32(), wide: Mac.wide().to_f32() }) } else { .None } }
     fn pointer() -> Spot { Spot { x: Mac.pointer_x().to_f32(), y: Mac.pointer_y().to_f32(), wide: Mac.wide().to_f32() } }
@@ -154,6 +163,12 @@ pub extern service Mac {
     fn space() -> i32 = "klisha_space"
     @target(os = "macos")
     fn sign(site: [u8], mut out: [u8]) -> i32 = "klisha_sign"
+    @target(os = "macos")
+    fn page(at: [u8], mut out: [u8]) -> i64 = "klisha_page"
+    @target(os = "macos")
+    fn dusk(tab: i64, picture: [u8]) = "klisha_dusk"
+    @target(os = "macos")
+    fn dim() -> i32 = "klisha_dim"
     /// 0 hides the film, 1 is for the trimming screen, 2 for the export screen, 3 for the whole screen.
     @target(os = "macos")
     fn place(screen: i32) = "klisha_place"
@@ -217,7 +232,4 @@ pub extern service Mac {
     /// Copies a file to Downloads, and `words` beside it under the same name. Returns whether it did.
     @target(os = "macos")
     fn save(file: [u8], words: [u8], name: [u8]) -> i32 = "klisha_save"
-    /// Shows the last saved file in the Finder.
-    @target(os = "macos")
-    fn reveal() = "klisha_reveal"
 }

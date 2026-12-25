@@ -3,7 +3,7 @@
 namespace klisha
 
 @derive(Copy, Eq, Show)
-pub enum Icon { Left, Right, Play, Pause, Sound, Muted, Trim, Close, Settings, Expand, Shrink, Plus, Film, Page, Words, NoWords }
+pub enum Icon { Left, Right, Play, Pause, Sound, Muted, Trim, Close, Settings, Expand, Shrink, Plus, Film, Page, Words, NoWords, Check, Wrong, Link, Folder }
 
 priv const PI: f32 = 3.1415927
 
@@ -32,6 +32,9 @@ priv fn bow(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32, from: f32, to:
     c.arc(p.at(x, y), r * p.size, from, to, p.stroke(ui.CAP_ROUND))
 }
 
+/// A place counted from the middle, turned by an eighth against the clock.
+priv fn tilt(x: f32, y: f32) -> (f32, f32) { (12.0 + (x + y) * 0.7071, 12.0 + (y - x) * 0.7071) }
+
 priv fn speaker(mut c: ui.canvas.Ctx, p: Pen) {
     trace(mut c, p, [(11.0, 4.7), (10.7, 4.1), (10.2, 4.0), (9.8, 4.2), (6.41, 7.59), (5.95, 7.9), (5.42, 8.0), (3.0, 8.0), (2.3, 8.3), (2.0, 9.0), (2.0, 15.0), (2.3, 15.7), (3.0, 16.0), (5.42, 16.0), (5.95, 16.1), (6.41, 16.41), (9.8, 19.8), (10.2, 20.0), (10.7, 19.9), (11.0, 19.3), (11.0, 4.7)])
     // Filled, with edges that lie under the line.
@@ -52,6 +55,28 @@ priv fn corners(mut c: ui.canvas.Ctx, p: Pen, bend: f32, end: f32) {
 priv fn sketch(mut c: ui.canvas.Ctx, p: Pen, icon: Icon) {
     match icon {
         .Left => trace(mut c, p, [(15.0, 18.0), (9.0, 12.0), (15.0, 6.0)])
+        .Check => trace(mut c, p, [(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)])
+        .Wrong => {
+            bow(mut c, p, 12.0, 12.0, 10.0, 0.0, 2.0 * PI)
+            trace(mut c, p, [(12.0, 8.0), (12.0, 12.0)])
+            trace(mut c, p, [(12.0, 16.0), (12.01, 16.0)])
+        }
+        // Two links of a chain, aslant.
+        .Link => {
+            bow(mut c, p, 8.4645, 15.5355, 5.0, PI * 0.25, PI * 1.25)
+            bow(mut c, p, 15.5355, 8.4645, 5.0, -PI * 0.75, PI * 0.25)
+            for (ax, ay, bx, by) in [(-5.0f32, 5.0f32, -3.0f32, 5.0f32), (-5.0, -5.0, -3.0, -5.0), (5.0, 5.0, 3.0, 5.0), (5.0, -5.0, 3.0, -5.0), (-4.0, 0.0, 4.0, 0.0)] { trace(mut c, p, [tilt(ax, ay), tilt(bx, by)]) }
+        }
+        .Folder => {
+            bow(mut c, p, 20.0, 18.0, 2.0, 0.0, PI / 2.0)
+            bow(mut c, p, 20.0, 8.0, 2.0, -PI / 2.0, 0.0)
+            bow(mut c, p, 4.0, 5.0, 2.0, PI, PI * 1.5)
+            bow(mut c, p, 4.0, 18.0, 2.0, PI / 2.0, PI)
+            trace(mut c, p, [(20.0, 6.0), (12.1, 6.0), (11.2, 5.8), (10.41, 5.1), (9.6, 3.9), (8.8, 3.2), (7.93, 3.0), (4.0, 3.0)])
+            trace(mut c, p, [(2.0, 5.0), (2.0, 18.0)])
+            trace(mut c, p, [(4.0, 20.0), (20.0, 20.0)])
+            trace(mut c, p, [(22.0, 18.0), (22.0, 8.0)])
+        }
         .Right => trace(mut c, p, [(9.0, 18.0), (15.0, 12.0), (9.0, 6.0)])
         .Play => {
             bow(mut c, p, 7.0, 5.0, 2.0, -PI, -1.0427)

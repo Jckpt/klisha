@@ -1,4 +1,5 @@
 // The film in a view above the Blood window's own view. Everything runs on the main thread.
+#import "dusk.h"
 #import "film.h"
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -17,9 +18,11 @@ static KlishaFilm *g_film;
 static KlishaFilm *g_last;
 static KlishaVideoView *g_view;
 static KlishaVideoView *g_small;       // the same film in the export popup
-static NSURL *g_saved;
 static int g_screen;
 static double g_volume = 1, g_speed = 1;
+static KlishaDusk *g_dusk;             // lies on the big one until that shows
+// How much of a film that comes after nothing shows, from 0 to 1, and since when it does.
+static double g_dawn = 1, g_lit;
 // The loop of the app never empties the pool that this file is called in. Without one of its own in every function that
 // touches the player, each film that was open would stay in memory.
 static NSString *text(const uint8_t *p, uint64_t n) {
@@ -75,6 +78,9 @@ static void attach(void) {
         g_small = film_view();
         g_view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [w.contentView addSubview:g_view positioned:NSWindowAbove relativeTo:nil];
+        g_dusk = [[KlishaDusk alloc] initWithFrame:NSZeroRect];
+        g_dusk.autoresizingMask = g_view.autoresizingMask;
+        [w.contentView addSubview:g_dusk positioned:NSWindowAbove relativeTo:g_view];
         return;
     }
 }
@@ -124,12 +130,15 @@ static void take_over(void) {
     double now = CACurrentMediaTime();
     bool there = g_film.state == 3 || (g_film.state == 2 && g_film.big.contents && !g_film.seeking);
     if (!there) since = now;
-    else if (now - since > 0.06) {
+    else if (now - since > 0.06 && g_screen) {
         g_film.fresh = false;
+        g_lit = now;
         unveil(1);
         drop_last();
     }
 }
+
+int32_t klisha_dim(void);
 
 static void layout(void) {
     take_over();
@@ -142,6 +151,12 @@ static void layout(void) {
     put(g_view, g_film.big, g_filled ? root.bounds : NSMakeRect(BESIDE, root.isFlipped ? ABOVE : BESIDE, MAX(1, s.width - 2 * BESIDE), h));
     [g_film fit:[root convertSizeToBacking:g_view.frame.size]];
     g_view.layer.cornerRadius = g_filled ? 0 : 8;
+    if (!NSEqualRects(g_dusk.frame, g_view.frame)) g_dusk.frame = g_view.frame;
+    g_dusk.layer.cornerRadius = g_view.layer.cornerRadius;
+    if (g_dawn < 1 && !g_film.fresh) g_dawn = MIN(1, (CACurrentMediaTime() - g_lit) / DAWN);
+    // Where no film is open it is the ground of the window. It goes on by itself between two calls.
+    [g_dusk dawn:g_screen && g_dawn > 0 ? g_lit : 0];
+    [g_dusk show:!g_screen || klisha_dim()];
 }
 
 // The window can be made larger and smaller, and keeps its shape.
@@ -502,6 +517,7 @@ void klisha_close(void) {
         [g_film close];
         take_out(g_film);
         g_film = nil;
+        g_dawn = 1;
         drop_last();
         g_view.hidden = YES;
     }
@@ -527,6 +543,7 @@ void klisha_tab(int64_t tab) {
         [g_films removeObjectForKey:@(tab)];
         g_tab = tab;
         put_in(g_film);
+        g_dawn = g_film.fresh ? 0 : 1;
         [g_film loud:g_volume];
         [g_film speed:g_speed];
         [CATransaction commit];
@@ -550,6 +567,7 @@ int32_t klisha_open(const uint8_t *v, uint64_t vn, const uint8_t *a, uint64_t an
         [CATransaction setDisableActions:YES];
         // One that never came to show gives way.
         if (g_last) take_out(g_film); else g_last = g_film;
+        if (!g_last) g_dawn = 0;
         [g_film close];
         NSMutableArray *headers = [NSMutableArray array];
         each_header(text(h, hn), ^(NSString *name, NSString *value) { [headers addObject:[NSString stringWithFormat:@"%@: %@", name, value]]; });
@@ -564,6 +582,8 @@ int32_t klisha_open(const uint8_t *v, uint64_t vn, const uint8_t *a, uint64_t an
     }
 }
 
+// Whether a film was opened and does not show whole yet.
+int32_t klisha_dim(void) { return g_film && g_film.state != 3 && g_dawn < 1; }
 int32_t klisha_state(void) { return g_film.state; }
 double klisha_time(void) { return g_film.time; }
 double klisha_duration(void) { return g_film.duration; }
@@ -606,6 +626,35 @@ int64_t klisha_why(uint8_t *out, uint64_t room) {
     }
 }
 
+// What the web says at `p`. The first call asks for it, and until it is there the answer is empty.
+static NSData *asked(NSString *name) {
+    static NSMutableDictionary<NSString *, NSData *> *all;
+    if (!all || all.count > 40) all = [NSMutableDictionary new];
+    NSData *known = all[name];
+    if (known) return known;
+    NSURL *at = [NSURL URLWithString:name];
+    all[name] = [NSData data];
+    if ([@[ @"https", @"http" ] containsObject:at.scheme.lowercaseString ?: @""]) fetch(at, ^(NSData *data, NSURL *from) { (void)from; if (data) all[name] = data; });
+    return nil;
+}
+
+// The picture that comes out of the smoke, or none.
+void klisha_dusk(int64_t tab, const uint8_t *p, uint64_t n) {
+    @autoreleasepool {
+        NSString *name = text(p, n);
+        [g_dusk picture:n ? asked(name) : nil named:name tab:tab];
+    }
+}
+
+int64_t klisha_page(const uint8_t *p, uint64_t n, uint8_t *out, uint64_t room) {
+    @autoreleasepool {
+        NSData *d = asked(text(p, n));
+        if (!d.length || d.length > room) return 0;
+        memcpy(out, d.bytes, d.length);
+        return (int64_t)d.length;
+    }
+}
+
 int64_t klisha_paste(uint8_t *out, uint64_t room) {
     @autoreleasepool {
         return hand_over([NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString], out, room);
@@ -621,13 +670,8 @@ int32_t klisha_save(const uint8_t *f, uint64_t fn, const uint8_t *w, uint64_t wn
         NSURL *(^words)(void) = ^{ return [to.URLByDeletingPathExtension URLByAppendingPathExtension:@"srt"]; };
         for (int i = 2; [files fileExistsAtPath:to.path] || (wn && [files fileExistsAtPath:words().path]); i++) to = [folder URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ (%d).mp4", stem, i]];
         if (![files copyItemAtURL:[NSURL fileURLWithPath:text(f, fn)] toURL:to error:nil]) return 0;
-        g_saved = to;
         return !wn || [[NSData dataWithContentsOfFile:text(w, wn)] writeToURL:words() atomically:YES];
     }
-}
-
-void klisha_reveal(void) {
-    if (g_saved) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ g_saved ]];
 }
 
 // Asks for a film on the disk.
