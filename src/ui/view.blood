@@ -718,9 +718,7 @@ priv fn draw_export(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
             }
             if busy { push(mut v, "cancel", "Cancel", 80.0, false, true, .Do(.Cancel)) } else {
                 if a.saved { push(mut v, "reveal", "Show in Finder", 116.0, false, true, .Reveal) }
-                let can = problem.len() == 0
-                push(mut v, "ask", "Save as…", 84.0, false, can, .Do(.Export { ask: true }))
-                push(mut v, "save", "Export", 80.0, true, can, .Do(.Export { ask: false }))
+                push(mut v, "save", "Export", 80.0, true, problem.len() == 0, .Do(.Export))
             }
         }
     }

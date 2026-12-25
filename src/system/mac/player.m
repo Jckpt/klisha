@@ -612,42 +612,17 @@ int64_t klisha_paste(uint8_t *out, uint64_t room) {
     }
 }
 
-// The place of the subtitles of a film, the `n`th of that name.
-static NSURL *beside(NSURL *film, int n) {
-    NSURL *stem = film.URLByDeletingPathExtension;
-    if (n > 1) stem = [stem.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ (%d)", stem.lastPathComponent, n]];
-    return [stem URLByAppendingPathExtension:@"srt"];
-}
-
-int32_t klisha_save(const uint8_t *f, uint64_t fn, const uint8_t *w, uint64_t wn, const uint8_t *n, uint64_t nn, int32_t ask) {
+int32_t klisha_save(const uint8_t *f, uint64_t fn, const uint8_t *w, uint64_t wn, const uint8_t *n, uint64_t nn) {
     @autoreleasepool {
         NSFileManager *files = NSFileManager.defaultManager;
-        NSURL *from = [NSURL fileURLWithPath:text(f, fn)], *folder = [files URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
-        NSString *name = text(n, nn);
-        NSURL *to = [folder URLByAppendingPathComponent:name];
-        if (ask) {
-            NSSavePanel *panel = [NSSavePanel savePanel];
-            panel.nameFieldStringValue = name;
-            panel.directoryURL = folder;
-            panel.allowedContentTypes = @[ UTTypeMPEG4Movie ];
-            if ([panel runModal] != NSModalResponseOK) return 0;
-            to = panel.URL;
-            // The panel has already asked whether to replace what is there.
-            NSURL *next = [to URLByAppendingPathExtension:@"part"];
-            [files removeItemAtURL:next error:nil];
-            if (![files copyItemAtURL:from toURL:next error:nil]) return 2;
-            if (rename(next.fileSystemRepresentation, to.fileSystemRepresentation)) { [files removeItemAtURL:next error:nil]; return 2; }
-        } else {
-            NSString *stem = name.stringByDeletingPathExtension;
-            for (int i = 2; [files fileExistsAtPath:to.path] || (wn && [files fileExistsAtPath:beside(to, 1).path]); i++) to = [folder URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ (%d).mp4", stem, i]];
-            if (![files copyItemAtURL:from toURL:to error:nil]) return 2;
-        }
+        NSURL *folder = [files URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
+        NSString *name = text(n, nn), *stem = name.stringByDeletingPathExtension;
+        __block NSURL *to = [folder URLByAppendingPathComponent:name];
+        NSURL *(^words)(void) = ^{ return [to.URLByDeletingPathExtension URLByAppendingPathExtension:@"srt"]; };
+        for (int i = 2; [files fileExistsAtPath:to.path] || (wn && [files fileExistsAtPath:words().path]); i++) to = [folder URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ (%d).mp4", stem, i]];
+        if (![files copyItemAtURL:[NSURL fileURLWithPath:text(f, fn)] toURL:to error:nil]) return 0;
         g_saved = to;
-        if (!wn) return 1;
-        // Nobody was asked whether to replace subtitles, so those that are there stay.
-        NSURL *words = beside(to, 1);
-        for (int i = 2; [files fileExistsAtPath:words.path]; i++) words = beside(to, i);
-        return [[NSData dataWithContentsOfFile:text(w, wn)] writeToURL:words atomically:YES] ? 1 : 2;
+        return !wn || [[NSData dataWithContentsOfFile:text(w, wn)] writeToURL:words() atomically:YES];
     }
 }
 

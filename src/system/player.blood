@@ -23,8 +23,8 @@ pub service Player {
 
 /// What the Mac does with files and the clipboard.
 pub service Desk {
-    /// Copies a file to Downloads, or where the person chooses, with its subtitles beside it if there are any. `false` when they changed their mind.
-    fn save(file: str, words: str, name: str, ask: bool) -> bool fails { Fault }
+    /// Copies a file to Downloads, with its subtitles beside it if there are any.
+    fn save(file: str, words: str, name: str) fails { Fault }
     /// Shows the last saved file in the Finder.
     fn reveal()
     fn clipboard() -> str
@@ -109,8 +109,8 @@ pub layer Player.Live: Player needs { Mac } {
 }
 
 pub layer Desk.Live: Desk needs { Mac } {
-    fn save(file: str, words: str, name: str, ask: bool) -> bool fails { Fault } {
-        match Mac.save(file, words, name, if ask { 1 } else { 0 }) { 1 => true, 0 => false, _ => fail .Unsaved }
+    fn save(file: str, words: str, name: str) fails { Fault } {
+        if Mac.save(file, words, name) != 1 { fail .Unsaved }
     }
     fn reveal() { Mac.reveal() }
     fn clipboard() -> str {
@@ -214,9 +214,9 @@ pub extern service Mac {
     /// Copies the clipboard's text into `out` and returns its length, or 0 when it has none or too much.
     @target(os = "macos")
     fn paste(mut out: [u8]) -> i64 = "klisha_paste"
-    /// Copies a file to Downloads, or where the person chooses, and `words` beside it under the same name. 1 is done, 0 is cancelled, 2 is failed.
+    /// Copies a file to Downloads, and `words` beside it under the same name. Returns whether it did.
     @target(os = "macos")
-    fn save(file: [u8], words: [u8], name: [u8], ask: i32) -> i32 = "klisha_save"
+    fn save(file: [u8], words: [u8], name: [u8]) -> i32 = "klisha_save"
     /// Shows the last saved file in the Finder.
     @target(os = "macos")
     fn reveal() = "klisha_reveal"

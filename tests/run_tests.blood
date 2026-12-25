@@ -49,10 +49,9 @@ priv layer Staged: Jobs, Player, Desk, Director {
     fn show(_screen: Screen, _volume: f64, _speed: f64) {}
     fn play(_on: bool) {}
     fn seek(_at: f64) {}
-    fn save(_file: str, words: str, _name: str, _ask: bool) -> bool fails { Fault } {
+    fn save(_file: str, words: str, _name: str) fails { Fault } {
         if std.sync.Shared.with_mutex(s, { mut s => s.saves.len() > 0 }) { fail .Unsaved }
         std.sync.Shared.with_mutex(s, { mut s => s.words = words.clone() })
-        true
     }
     fn reveal() {}
     fn clipboard() -> str { "https://x.y/film" }
@@ -89,11 +88,11 @@ test "from the clipboard to a saved file" {
         assert !a.state.playing && !a.sign && a.state.start == 0.0
         update(mut a, .Do(.Pick(.Custom)))
         update(mut a, .Do(.Encoder(.Hevc)))
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert a.saved && !a.state.busy() && Director.started() == "yt-dlp ffmpeg ffmpeg "
         // The same clip again is not taken twice.
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert a.saved && Director.started() == "yt-dlp ffmpeg ffmpeg ffmpeg "
     }
@@ -117,17 +116,17 @@ test "stale links are read again once, then the export says why it failed" {
         let (a, w) = (App {}, Work { cache: "/w" })
         begun(mut a, mut w)?
         Director.fates([.Fails(.Said("HTTP error 403"))])
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert a.saved && Director.started() == "yt-dlp ffmpeg yt-dlp ffmpeg "
         w.taken = ""
         Director.fates([.Fails(.Said("HTTP error 403")), .Ends, .Fails(.Said("HTTP error 403"))])
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert !a.saved && !a.state.busy() && a.state.error == "HTTP error 403"
         w.taken = ""
         Director.fates([.Fails(.Missing("ffmpeg"))])
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert a.state.error == Fault.Missing("ffmpeg").say()
     }
@@ -153,12 +152,12 @@ test "a file that cannot be saved is said on the export screen, and cancelling s
         let (a, w) = (App {}, Work { cache: "/w" })
         begun(mut a, mut w)?
         Director.refuse_save()
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert !a.saved && a.state.error == Fault.Unsaved.say()
         w.taken = ""
         Director.fates([.Hangs])
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         update(mut a, .Do(.Cancel))
         turns(mut a, mut w)
@@ -185,7 +184,7 @@ test "every tab keeps its film, and an export goes on behind another one" {
         let start = a.state.start
         update(mut a, .Do(.Toggle))
         Director.fates([.Hangs])
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert start > 0.0 && a.state.busy()
         // A file in a tab of its own, while ffmpeg works for the first.
@@ -241,18 +240,18 @@ test "subtitles are saved beside the film only when that is wanted, and are read
         let (a, w) = (App {}, Work { cache: "/w" })
         begun(mut a, mut w)?
         a.media.words = [Words { from: "https://x/words" }]
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert a.saved && Director.words_saved() == "" && Director.started() == "yt-dlp ffmpeg "
         update(mut a, .Prefer { pref: .Words, to: 1.0 })
         Director.fates([.Hangs])
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert !a.saved && Director.started() == "yt-dlp ffmpeg ffmpeg "
         // What ffmpeg leaves.
         std.sys.write_text("/w/0/words0", "1\n00:00:00,500 --> 00:00:02,000\nHello\n\n")?
         update(mut a, .Do(.Cancel))
-        update(mut a, .Do(.Export { ask: false }))
+        update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert a.saved && Director.words_saved() == "/w/0/clip.srt" && Director.started() == "yt-dlp ffmpeg ffmpeg "
         assert std.sys.Fs.read_text("/w/0/clip.srt")? == "1\n00:00:00,500 --> 00:00:02,000\nHello\n\n"

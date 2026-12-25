@@ -296,10 +296,10 @@ priv fn perform(mut a: App, mut w: Work, act: Act) needs { Jobs, Player, Desk, s
         .Take => { w.again = false; take(mut a, mut w)? }
         .Encode => make(mut a, mut w)?
         .Cancel => w.stop()
-        .Save { name, ask } => {
+        .Save(name) => {
             a.saved = false
-            a.saved = Desk.save(w.made, words_file(a, w)?, name, ask)?
-            if !a.saved { a.state.note = "" }
+            Desk.save(w.made, words_file(a, w)?, name)?
+            a.saved = true
         }
     }
 }

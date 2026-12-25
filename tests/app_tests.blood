@@ -22,7 +22,7 @@ priv fn opened(seconds: f64) -> State {
 
 priv fn kinds(acts: Vec<Act>) -> str {
     let out = ""
-    for a in acts { out.push(match a { .Seek(_) => "seek ", .Play => "play ", .Pause => "pause ", .Take => "take ", .Encode => "encode ", .Cancel => "cancel ", .Save { .. } => "save " }) }
+    for a in acts { out.push(match a { .Seek(_) => "seek ", .Play => "play ", .Pause => "pause ", .Take => "take ", .Encode => "encode ", .Cancel => "cancel ", .Save(_) => "save " }) }
     out
 }
 
@@ -115,14 +115,14 @@ test "plans fit the limit and shrink the picture when they must" {
 test "a file that came out too big is encoded again, then saved" {
     let s = opened(20.0)
     let _ = step(mut s, .Pick(.Size))
-    assert kinds(step(mut s, .Export { ask: false })) == "take "
+    assert kinds(step(mut s, .Export)) == "take "
     let _ = step(mut s, .StartHere)
     assert kinds(step(mut s, .Taken)) == "encode "
     let first = s.plan.video_kbps
     assert kinds(step(mut s, .Encoded(10_500_000.0))) == "encode " && s.tries == 2 && s.plan.video_kbps < first
     let acts = step(mut s, .Encoded(9_800_000.0))
     assert kinds(acts) == "save " && !s.busy()
-    assert acts[0] == (Act.Save { name: "A B test (0.00.0-0.20.0).mp4", ask: false })
+    assert acts[0] == (Act.Save("A B test (0.00.0-0.20.0).mp4"))
     assert s.bytes() == "~9.8 MB" && s.note == ""
 }
 

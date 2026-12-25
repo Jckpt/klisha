@@ -55,8 +55,6 @@ pub struct State {
     pub share: f64 = 1.0
     /// Whether an export leaves out the parts to pass over.
     pub trim: bool = false
-    /// Whether this export asks where to save.
-    pub ask: bool = false
     pub stage: Stage = Stage.Idle
     pub done: f64 = 0.0
     pub plan: Plan = Plan {}
@@ -95,7 +93,7 @@ pub enum Event {
     Defaults { lines: f64, fps: f64 }
     /// The marked parts of the film, and whether an export leaves out those that are passed over.
     Skips { list: Vec<Skip>, trim: bool }
-    Export { ask: bool }
+    Export
     Progress(f64)
     /// The clip is on the disk.
     Taken
@@ -113,7 +111,7 @@ pub enum Act {
     Take
     Encode
     Cancel
-    Save { name: str, ask: bool }
+    Save(str)
 }
 
 pub fn State.seconds(s: State) -> f64 { s.end - s.start }
@@ -361,7 +359,7 @@ priv fn encoded(mut s: State, mut acts: Vec<Act>, got: f64) {
     let size = decimal(got / 1_000_000.0, 2)
     s.made = if s.planned() is .Some(plan) { .Some(Made { plan, bytes: got }) } else { .None }
     s.note = if over { "Could not get smaller than ${size} MB" } else { "" }
-    acts.push(.Save { name: file_name(s.name, s.start, s.end), ask: s.ask })
+    acts.push(.Save(file_name(s.name, s.start, s.end)))
 }
 
 /// Events that change the cut or the choices.
@@ -462,11 +460,10 @@ priv fn edit(mut s: State, mut acts: Vec<Act>, move e: Event) {
             s.exporting = false
             s.error = ""
         }
-        .Export { ask } => {
+        .Export => {
             if s.problem().len() > 0 { return }
             let .Some(p) = s.planned() else { return }
             pause(mut s, mut acts)
-            s.ask = ask
             s.plan = p
             s.tries = 1
             s.error = ""
