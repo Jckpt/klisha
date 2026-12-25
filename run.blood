@@ -1,0 +1,436 @@
+/// Carries out what the panel asks for: moves between the tabs, reads the link or the file, takes the clip, encodes it, saves it.
+/// Every step fails with a `Fault`, and `turn` is the one place that catches it.
+namespace klisha
+
+@derive(Copy, Eq, Show)
+pub enum Job.Kind { Look, Words, Take, Encode }
+
+/// The program that runs now for a tab and everything its next step needs.
+pub struct Work {
+    pub cache: str = ""
+    /// Whose folder in the cache is used.
+    pub tab: u64 = 0
+    /// The file the settings are in.
+    pub settings: str = ""
+    pub job: Option<Job> = .None
+    pub kind: Job.Kind = Job.Kind.Look
+    /// What the clip on the disk was asked for as, and the finished file.
+    pub taken: str = ""
+    pub made: str = ""
+    /// Whether this step was already tried again.
+    pub again: bool = false
+    /// Which subtitles are being read, and which could not be had. Those are asked for again once they were hidden.
+    pub track: u64 = 0
+    pub lost: Option<u64> = .None
+    /// How far the program was when it last moved, and until when it may stay there, in clock nanoseconds.
+    pub reached: f64 = 0.0
+    pub until: u64 = 0
+}
+
+/// How long a program may show no sign of life, in seconds.
+priv const PATIENCE: f64 = 90.0
+
+priv fn Work.at(w: Work, name: str) -> str { std.path.join(std.path.join(w.cache, "${w.tab}"), name) }
+
+priv fn Work.wait(mut w: Work, seconds: f64) needs { std.sys.Clock } {
+    w.until = std.sys.Clock.now() + (seconds * 1.0e9).to_u64()
+}
+
+priv fn Work.stop(mut w: Work) needs { Jobs } {
+    if w.job is .Some(j) { Jobs.kill(j) }
+    w.job = .None
+}
+
+/// Leaves nothing running and nothing on the disk.
+pub fn close_all(mut a: App, mut w: Work) needs { Jobs, Player, std.sys.Fs } {
+    w.stop()
+    for i in 0..a.tabs.len() { a.tabs[i].work.stop() }
+    Player.close()
+    let _ = try std.sys.Fs.remove_tree(w.cache)
+}
+
+/// Changes places with a tab.
+priv fn trade(mut a: App, mut w: Work, mut t: Tab) {
+    std.mem.swap(mut a.url, mut t.url)
+    std.mem.swap(mut a.error, mut t.error)
+    std.mem.swap(mut a.state, mut t.state)
+    std.mem.swap(mut a.media, mut t.media)
+    std.mem.swap(mut a.open, mut t.open)
+    std.mem.swap(mut a.looking, mut t.looking)
+    std.mem.swap(mut a.has_preview, mut t.has_preview)
+    std.mem.swap(mut a.saved, mut t.saved)
+    std.mem.swap(mut a.load, mut t.load)
+    std.mem.swap(mut a.acts, mut t.acts)
+    std.mem.swap(mut a.track, mut t.track)
+    std.mem.swap(mut a.lines, mut t.lines)
+    std.mem.swap(mut a.lined, mut t.lined)
+    std.mem.swap(mut w, mut t.work)
+}
+
+priv fn blank(mut a: App, w: Work) -> Tab {
+    a.born += 1
+    Tab { work: Work { cache: w.cache.clone(), settings: w.settings.clone(), tab: a.born } }
+}
+
+/// Shows the film of the tab, as it was left if it was shown before.
+priv fn play_film(a: App, w: Work) needs { Player } {
+    Player.tab(w.tab)
+    if a.media.preview(a.settings) is .Some(p) && Player.open(p) && a.open { Player.seek(a.state.head) }
+}
+
+/// The tab at `i` is not there any more, but it is seen closing.
+priv fn App.leaves(mut a: App, i: u64, move face: (str, Badge, bool)) {
+    let k: u64 = 0
+    for g in mut a.gone { if g.at <= i { k += 1 } else { g.at -= 1 } }
+    a.shut += 1
+    let _ = try a.gone.insert(k, Gone { n: a.shut, at: i, face })
+}
+
+priv fn move_tabs(mut a: App, mut w: Work, m: Move) needs { Jobs, Player, std.sys.Fs } {
+    let all = a.tabs.len() + 1
+    if m is .Go(i) && (i == a.at || i >= all) { return }
+    if m is .Shut(_) && all == 1 { a.done = true; return }
+    if m is .Shut(i) && i != a.at {
+        // One that does not show.
+        let k = if i < a.at { i } else { i - 1 }
+        let t = a.tabs.remove(k) catch { NotFound { .. } => return }
+        if i < a.at { a.at -= 1 }
+        a.leaves(i, t.face())
+        t.work.drop()
+        return
+    }
+    // What was being done to the film ends here.
+    a.state.playing = false
+    a.state.resume = false
+    a.state.grip = .None
+    a.menu = .None
+    a.page = .None
+    a.peek = .None
+    a.held = false
+    a.sign = false
+    a.press = .None
+    a.typing = false
+    a.full = false
+    a.trims = false
+    a.other = false
+    match m {
+        .New => {
+            let t = blank(mut a, w)
+            trade(mut a, mut w, mut t)
+            let _ = try a.tabs.insert(a.at, move t)
+            a.at = a.tabs.len()
+            a.kept = 1.0
+        }
+        .Go(i) => {
+            let t = a.tabs.remove(if i < a.at { i } else { i - 1 }) catch { NotFound { .. } => return }
+            trade(mut a, mut w, mut t)
+            let _ = try a.tabs.insert(if a.at < i { a.at } else { a.at - 1 }, move t)
+            a.at = i
+        }
+        .Shut(_) => {
+            let i = a.at
+            // The next one shows, or the one before.
+            if a.at == a.tabs.len() { a.at -= 1 }
+            let t = a.tabs.remove(a.at) catch { NotFound { .. } => return }
+            trade(mut a, mut w, mut t)
+            a.leaves(i, t.face())
+            t.work.drop()
+        }
+    }
+    a.id = w.tab
+    if a.open { a.mark() }
+    play_film(a, w)
+}
+
+/// Stops what runs for a tab that is closed and throws its film and its files away.
+priv fn Work.drop(mut w: Work) needs { Jobs, Player, std.sys.Fs } {
+    w.stop()
+    Player.forget(w.tab)
+    let _ = try std.sys.Fs.remove_tree(std.path.join(w.cache, "${w.tab}"))
+}
+
+priv fn Work.begin(mut w: Work, kind: Job.Kind, tool: str, args: Vec<str>, delay: f64) needs { Jobs, std.sys.Clock } fails { Fault } {
+    w.stop()
+    w.kind = kind
+    w.reached = 0.0
+    w.wait(PATIENCE + delay)
+    w.job = .Some(Jobs.start(w.at("job"), tool, args)?)
+}
+
+priv fn read_link(mut a: App, mut w: Work) needs { Jobs, std.sys.Clock } fails { Fault } {
+    a.looking = !a.state.busy()
+    if is_file(a.url) { w.begin(.Look, "ffprobe", ["ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters", a.url.clone()], 0.0)?; return }
+    w.begin(.Look, "yt-dlp", ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--sponsorblock-mark", ad_names(), "-j", "--", a.url.trim()], 0.0)?
+}
+
+priv fn ffmpeg(w: Work, args: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["ffmpeg", "-stats_period", "0.2", "-progress", std.path.join(w.at("job"), "progress")]
+    for x in args { all.push(x.clone()) }
+    all
+}
+
+/// Names the clip the panel asks for, so the same one is not taken twice.
+priv fn wanted(a: App) -> str { "${a.state.version()} ${a.state.start} ${a.state.end} ${a.state.name}" }
+
+priv fn take(mut a: App, mut w: Work) needs { Jobs, std.sys.Clock, std.sys.Fs } fails { Fault } {
+    if a.settings.save_words && a.media.words.len() > 0 && !w.has_words(a.media.own) { read_words(a, mut w, a.media.own)?; return }
+    let file = w.at("clip.mp4")
+    if w.taken == wanted(a) && (std.sys.Fs.exists(file) ?? false) { a.act(.Taken); return }
+    w.taken = ""
+    let version = a.state.version()
+    let ready = a.media.ready_at(version)
+    let delay = std.num.max(ready - std.sys.Clock.wall().ns.to_f64() / 1.0e9, 0.0)
+    w.begin(.Take, "ffmpeg", wait_args(ready, ffmpeg(w, a.media.fetch_args(version, a.state.start, a.state.seconds(), file))), delay)?
+}
+
+priv fn make(mut a: App, mut w: Work) needs { Jobs, std.sys.Clock, std.sys.Fs } fails { Fault } {
+    if a.state.plan.copy { w.made = w.at("clip.mp4"); weigh(mut a, w)?; return }
+    w.made = w.at("made.mp4")
+    w.begin(.Encode, "ffmpeg", ffmpeg(w, encode_args(a.state.plan, a.state.cuts(), w.at("clip.mp4"), w.made)), 0.0)?
+}
+
+/// Whether those subtitles of the whole film are on the disk.
+priv fn Work.has_words(w: Work, track: u64) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(w.at("words${track}")) ?? false }
+
+priv fn read_words(a: App, mut w: Work, track: u64) needs { Jobs, std.sys.Clock } fails { Fault } {
+    w.begin(.Words, "ffmpeg", ffmpeg(w, a.media.words_args(a.media.words[track], w.at("raw"))), 0.0)?
+    w.track = track
+}
+
+/// Only a whole file gets its name.
+priv fn keep_words(w: Work) needs { std.sys.Fs } fails { Fault } {
+    try { std.sys.Fs.write(w.at("words${w.track}"), std.sys.Fs.read(w.at("raw"))?)? } catch { std.sys.IoError { .. } => fail .Lost }
+}
+
+priv fn lines_of(a: App, w: Work, track: u64) -> Vec<Line> needs { std.sys.Fs } fails { Fault } {
+    a.media.words[track].read(std.sys.Fs.read_text(w.at("words${track}")) catch { std.sys.IoError { .. } => fail .Lost, std.Malformed { .. } => fail .Garbled })
+}
+
+/// Gets what the player should show, unless it is there.
+priv fn want_words(mut a: App, mut w: Work) needs { Jobs, std.sys.Clock, std.sys.Fs } fails { Fault } {
+    if !a.settings.words { w.lost = .None }
+    if !a.settings.words || !a.open || a.track >= a.media.words.len() || a.lined == .Some(a.track) || w.lost == .Some(a.track) { return }
+    if w.has_words(a.track) { a.lines = lines_of(a, w, a.track)?; a.lined = .Some(a.track) } else if w.job is .None { read_words(a, mut w, a.track)? }
+}
+
+/// Puts the subtitles of the clip in a file and names it, or nothing when they are not wanted or nobody speaks.
+priv fn words_file(a: App, w: Work) -> str needs { std.sys.Fs } fails { Fault } {
+    if !a.settings.save_words || a.media.words.len() == 0 { return "" }
+    let some = clip_words(lines_of(a, w, a.media.own)?, a.media.words[a.media.own].heard, a.state.start, a.state.end, a.state.cuts())
+    if some.len() == 0 { return "" }
+    let file = w.at("clip.srt")
+    std.sys.write_text(file, some) catch { std.sys.IoError { .. } => fail .Unsaved }
+    file
+}
+
+priv fn weigh(mut a: App, w: Work) needs { std.sys.Fs } fails { Fault } {
+    let file = std.sys.Fs.stat(w.made) catch { std.sys.IoError { .. } => fail .Lost }
+    a.act(.Encoded(file.len.to_f64()))
+}
+
+priv fn found(mut a: App, mut w: Work, job: Job) needs { Jobs, Player, std.sys.Clock, std.sys.Fs } fails { Fault } {
+    a.media = if is_file(a.url) { Media.of_file(Jobs.output(job)?, a.url)? } else { Media.parse(Jobs.output(job)?)? }
+    // Fresh links for an export that found the old ones stale.
+    if a.state.busy() { take(mut a, mut w)?; return }
+    a.open = false
+    a.track = a.media.own
+    a.lined = .None
+    a.state.exporting = false
+    a.has_preview = a.media.preview(a.settings) is .Some(_)
+    if !a.behind { Player.close(); play_film(a, w) }
+    show(mut a)?
+}
+
+/// The picture a film stands at when it opens.
+priv const FIRST: f64 = 5.0
+
+/// Opens the panel once the film's length and size are known. A bare file says them only to the player.
+priv fn show(mut a: App) needs { Player } fails { Fault } {
+    let seen = if a.behind { Seen {} } else { Player.seen() }
+    if a.media.duration <= 0.0 { a.media.duration = seen.duration }
+    if a.media.source.width <= 0.0 { a.media.source.width = seen.width; a.media.source.height = seen.height }
+    if a.media.duration <= 0.0 || a.media.source.width <= 0.0 {
+        if !a.has_preview || seen.film == .Broken { fail .Unmeasured }
+        return
+    }
+    a.looking = false
+    a.saved = false
+    a.open = true
+    a.act(.Open { seconds: a.media.duration, title: a.media.title.clone(), source: a.media.source.clone() })
+    a.act(.Defaults { lines: a.settings.lines, fps: a.settings.fps })
+    a.mark()
+    // Many films begin in black, so the first picture to see is one from a little later. The clip still has it all.
+    if a.has_preview { a.act(.Frame(FIRST)) }
+}
+
+/// Looks at the running program and moves on to the next step once it has ended.
+priv fn advance(mut a: App, mut w: Work) needs { Jobs, Player, std.sys.Clock, std.sys.Fs } fails { Fault } {
+    let .Some(job) = w.job.clone() else {
+        if a.looking { show(mut a)? }
+        return
+    }
+    let status = Jobs.look(job) catch {
+        // The film is there, only what others marked in it is not.
+        f => if w.kind == .Look && f is .Said(text) && text.contains("SponsorBlock") { Status.Done } else { fail f }
+    }
+    if status is .Running(at) {
+        if at > w.reached { w.reached = at; w.wait(PATIENCE) }
+        if std.sys.Clock.now() > w.until { fail .Stuck(job.tool.clone()) }
+        if w.kind is .Take | .Encode { a.act(.Progress(at / std.num.max(if w.kind == .Encode { a.state.plan.seconds } else { a.state.seconds() }, 0.1))) }
+        return
+    }
+    w.job = .None
+    match w.kind {
+        .Look => found(mut a, mut w, job)?
+        .Words => { keep_words(w)?; if a.state.busy() { take(mut a, mut w)? } }
+        .Take => { w.taken = wanted(a); a.act(.Taken) }
+        .Encode => weigh(mut a, w)?
+    }
+}
+
+priv fn perform(mut a: App, mut w: Work, act: Act) needs { Jobs, Player, Desk, std.sys.Clock, std.sys.Fs } fails { Fault } {
+    match act {
+        .Seek(t) => { if !a.behind { Player.seek(t) } }
+        .Play => Player.play(true)
+        .Pause => { if !a.behind { Player.play(false) } }
+        .Take => { w.again = false; take(mut a, mut w)? }
+        .Encode => make(mut a, mut w)?
+        .Cancel => w.stop()
+        .Save { name, ask } => {
+            a.saved = false
+            a.saved = Desk.save(w.made, words_file(a, w)?, name, ask)?
+            if !a.saved { a.state.note = "" }
+        }
+    }
+}
+
+/// Tries once more what may work the second time, and says the rest where it was asked for.
+priv fn settle(mut a: App, mut w: Work, fault: Fault) needs { Jobs, std.sys.Clock } {
+    let working = w.job is .Some(_)
+    w.stop()
+    // Links go stale after a few hours, so a clip that could not be taken gets fresh ones.
+    let again = working && !w.again && (if w.kind == .Take || (w.kind == .Words && a.state.busy()) { !(fault is .Missing(_)) } else { w.kind == .Look && fault.passes() })
+    let why = fault.clone()
+    if again {
+        w.again = true
+        try { read_link(mut a, mut w)?; return } catch { f => why = f }
+    }
+    if w.kind == .Words { w.lost = .Some(w.track) }
+    a.looking = false
+    if a.state.busy() { a.act(.Failed(why.say())) } else if a.open { a.state.note = ""; a.state.error = why.say() } else { a.error = why.say() }
+}
+
+/// Makes the film fast once it was held for half a second.
+priv fn hold(mut a: App) needs { Desk, std.sys.Clock } {
+    let .Some(p) = a.press else { return }
+    if p.space && !Desk.space() { a.lift(true); return }
+    let now = std.sys.Clock.now()
+    if p.since == 0 { p.since = now } else if !p.fast && now - p.since > 500_000_000 {
+        p.fast = true
+        p.played = a.state.playing
+        if !p.played { a.act(.Toggle) }
+    }
+    a.press = .Some(p)
+}
+
+/// Takes the sign of stopping and starting off the film again.
+priv fn unsign(mut a: App) needs { std.sys.Clock } {
+    if !a.sign { return }
+    let now = std.sys.Clock.now()
+    if a.signed == 0 { a.signed = now } else if now - a.signed > 700_000_000 { a.sign = false }
+}
+
+/// Copies what the player does into the panel.
+priv fn watch(mut a: App, wide: f32) needs { Player } {
+    Player.show(if !a.open { .Hidden } else if a.state.exporting && a.drawn { .Export } else if a.full { .Full } else { .Trim }, a.volume(), if a.fast() { 2.0 } else { a.speed })
+    if a.peeking() is .Some(x) && a.media.tile(a.time_at(x)) is .Some(tile) {
+        let c = a.bubble(wide, x, .Some(tile.clone()))
+        Player.peek((c.left + BUBBLE).to_f64(), c.foot.to_f64(), .Some(tile))
+    } else { Player.peek(0.0, 0.0, .None) }
+    let seen = Player.seen()
+    a.film = seen.film
+    a.waiting = seen.waiting
+    a.broken = if seen.film == .Broken { Player.why() } else { "" }
+    a.alone = seen.alone
+    a.filled = seen.filled
+    if seen.film == .Broken { a.state.playing = false }
+    if !a.open || seen.film != .Ready || seen.seeking { return }
+    if seen.at != a.state.head || seen.playing != a.state.playing { a.act(.Tick { at: seen.at, playing: seen.playing }) }
+}
+
+/// Reads and exports for the tab that has its turn.
+priv fn step_tab(mut a: App, mut w: Work) needs { Jobs, Player, Desk, std.sys.Clock, std.sys.Fs } {
+    if a.load {
+        a.load = false
+        w.again = false
+        try { read_link(mut a, mut w)? } catch { f => settle(mut a, mut w, f) }
+    }
+    try { want_words(mut a, mut w)? } catch { f => { w.kind = .Words; w.track = a.track; settle(mut a, mut w, f) } }
+    try { advance(mut a, mut w)? } catch { f => settle(mut a, mut w, f) }
+    // One act can lead to the next, as a clip that is there already leads to encoding it.
+    while a.acts.len() > 0 {
+        for act in std.mem.take(mut a.acts) {
+            try { perform(mut a, mut w, act)? } catch { f => settle(mut a, mut w, f) }
+        }
+    }
+}
+
+/// Has the sign of the site a film is from fetched, until it is there.
+priv fn fetch_sign(mut a: App, url: str) needs { Desk } {
+    let .Site(site) = badge_of(url) else { return }
+    if a.sign_of(site) is .Some(_) { return }
+    let rgba = Desk.sign(site)
+    if rgba.len() > 0 { a.fresh.push((site, rgba)) }
+}
+
+/// Everything between two pictures of the window.
+pub fn turn(mut a: App, mut w: Work) needs { Jobs, Player, Desk, std.sys.Clock, std.sys.Fs } {
+    if a.paste { a.paste = false; a.wants.push(Desk.clipboard()) }
+    if a.browse { a.browse = false; let file = Desk.choose(); if file.len() > 0 { a.wants.push(file) } }
+    a.dragged = Desk.dragged()
+    for x in Desk.dropped() { a.wants.push(x.clone()) }
+    if Desk.middle() is .Some(s) && a.tab_row(s.wide).at(s.x, s.y) is .Some(i) { a.moves.push(.Shut(i)) }
+    for g in mut a.gone { g.left -= 1 }
+    a.gone.retain { g => g.left > 0 }
+    let hand = Desk.pointer()
+    if !a.tab_row(hand.wide).near(hand.x, hand.y) { a.kept = 1.0 }
+    for m in std.mem.take(mut a.moves) {
+        if m is .Shut(i) && a.tab_row(hand.wide).near(hand.x, hand.y) { a.keep(hand.wide, i) }
+        move_tabs(mut a, mut w, m)
+    }
+    for x in std.mem.take(mut a.wants) {
+        if !a.is_blank() { move_tabs(mut a, mut w, .New) }
+        a.url = x.trim()
+        a.begin()
+    }
+    fetch_sign(mut a, a.url)
+    for t in a.tabs { fetch_sign(mut a, t.url) }
+    if a.reveal { a.reveal = false; Desk.reveal() }
+    if a.changed {
+        a.changed = false
+        try { a.settings.save(w.settings)? } catch { f => a.state.error = f.say() }
+    }
+    if a.other {
+        a.other = false
+        // The same place of the film, in the quality that is wanted now.
+        if a.open && a.media.preview(a.settings) is .Some(p) && Player.open(p) {
+            Player.seek(a.state.head)
+            if a.state.playing { Player.play(true) }
+        }
+    }
+    hold(mut a)
+    step_tab(mut a, mut w)
+    // The others go on with what they do, each for a moment in the place of the one that shows.
+    for k in 0..a.tabs.len() {
+        if a.tabs[k].work.job is .None && a.tabs[k].acts.len() == 0 && !a.tabs[k].load { continue }
+        let t = a.tabs.remove(k) catch { NotFound { .. } => continue }
+        trade(mut a, mut w, mut t)
+        a.behind = true
+        step_tab(mut a, mut w)
+        a.behind = false
+        trade(mut a, mut w, mut t)
+        let _ = try a.tabs.insert(k, move t)
+    }
+    unsign(mut a)
+    watch(mut a, hand.wide)
+}

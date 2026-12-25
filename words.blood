@@ -1,0 +1,213 @@
+/// The subtitles of a film: in which languages there are any, what shows at a moment, and those of a clip as a file.
+namespace klisha
+
+/// Subtitles in one language.
+@derive(Eq, Show)
+pub struct Words {
+    pub name: str = ""
+    /// An address, or the number of a track in the film itself, counted from 1.
+    pub from: str = ""
+    /// Whether a machine wrote them down from what it heard, and whether they are in YouTube's own form, which has a time for every word.
+    pub heard: bool = false
+    pub timed: bool = false
+}
+
+/// What is said from one moment to another. Each piece shows from its own time.
+@derive(Eq, Show)
+pub struct Line { pub from: f64, pub to: f64, pub said: Vec<(f64, str)> }
+
+/// Those that are text, as ffprobe names them. The others are pictures.
+priv const TEXTS: [str; 6] = ["subrip", "ass", "ssa", "mov_text", "webvtt", "text"]
+
+pub fn is_text(codec: str) -> bool { TEXTS.any({ x => codec == x }) }
+
+/// How much subtitles are wanted: English ones first, then those in the language of the film, `own`. Written goes before heard.
+pub fn wish(code: str, own: str, heard: bool) -> u64 {
+    let base: u64 = if code == "en" || code == "eng" || code.starts_with("en-") { 4 } else if own.len() > 0 && (code == own || code.starts_with("${own}-")) { 2 } else { return 0 }
+    if heard { base - 1 } else { base }
+}
+
+/// The place of the most wanted, or of the first.
+pub fn most_wanted(ranks: Vec<u64>) -> u64 {
+    let best: u64 = 0
+    for i in 0..ranks.len() { if ranks[i] > ranks[best] { best = i } }
+    best
+}
+
+/// All the subtitles of a site's film, and which of them are taken unless others are chosen.
+pub fn words_of(root: std.json.Value) -> (Vec<Words>, u64) {
+    let own = text_at(root, "language")
+    let all: Vec<Words> = []
+    let ranks: Vec<u64> = []
+    if root.get_view("subtitles") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let .Some(w) = one_of(keys[i], values[i], false) else { continue }
+            ranks.push(wish(keys[i], own, false))
+            all.push(w)
+        }
+    }
+    // The site offers every language here, but it refuses to hand out what is not what it heard.
+    if root.get_view("automatic_captions") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if !keys[i].ends_with("-orig") { continue }
+            let .Some(w) = one_of(keys[i], values[i], true) else { continue }
+            ranks.push(wish(keys[i].replace("-orig", ""), own, true))
+            all.push(w)
+        }
+    }
+    (all, most_wanted(ranks))
+}
+
+/// Of the kinds of a list the one that is the easiest to read. The chat of a stream has none of them.
+priv fn one_of(code: str, list: std.json.Value, heard: bool) -> Option<Words> {
+    for ext in ["json3", "srt", "vtt", "ass", "ttml"] {
+        for i in 0..list.len() {
+            let .Some(x) = list.at_view(i) else { continue }
+            if text_at(x, "ext") != ext { continue }
+            let name = text_at(x, "name").replace(" (Original)", "")
+            if name.len() == 0 { name = code.clone() }
+            return .Some(Words { name: if heard { "${name} (auto)" } else { name }, from: text_at(x, "url"), heard, timed: ext == "json3" })
+        }
+    }
+    .None
+}
+
+/// The arguments that put all the subtitles in a file.
+pub fn Media.words_args(m: Media, w: Words, out: str) -> Vec<str> {
+    let film = m.streams[m.picks[0].picture].clone()
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    let track = std.num.parse_u64(w.from) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    if track > 0 { add(mut args, ["-i", film.url.clone(), "-map", "0:s:${track - 1}", "-f", "srt", out.clone()]); return args }
+    if film.headers.len() > 0 { add(mut args, ["-headers", film.headers.clone()]) }
+    // What ffmpeg does not know it can still fetch as it is.
+    if w.timed { add(mut args, ["-f", "data", "-i", w.from.clone(), "-map", "0", "-c", "copy", "-f", "data", out.clone()]) } else { add(mut args, ["-i", w.from.clone(), "-map", "0:s:0", "-f", "srt", out.clone()]) }
+    args
+}
+
+/// What a file of subtitles says, in order.
+pub fn Words.read(w: Words, text: str) -> Vec<Line> { if w.timed { read_timed(text) } else { read_srt(text) } }
+
+priv fn read_timed(text: str) -> Vec<Line> {
+    let all: Vec<Line> = []
+    let root = std.json.Value.parse(text) catch { std.json.Bad { .. } => return all }
+    let .Some(events) = root.get_view("events") else { return all }
+    for i in 0..events.len() {
+        let .Some(e) = events.at_view(i) else { continue }
+        let .Some(segs) = e.get_view("segs") else { continue }
+        let from = num_at(e, "tStartMs") / 1000.0
+        let line = Line { from, to: from + num_at(e, "dDurationMs") / 1000.0, said: [] }
+        for k in 0..segs.len() { if segs.at_view(k) is .Some(s) { line.said.push((from + num_at(s, "tOffsetMs") / 1000.0, text_at(s, "utf8"))) } }
+        if line.text().trim().len() > 0 { all.push(line) }
+    }
+    all
+}
+
+priv fn read_srt(srt: str) -> Vec<Line> {
+    let all: Vec<Line> = []
+    for block in srt.replace("\r\n", "\n").split("\n\n") {
+        let timed = block.split_once(" --> ") catch { NotFound { .. } => continue }
+        let rest = timed.after.split_once("\n") catch { NotFound { .. } => continue }
+        let head = timed.before.trim().lines()
+        if head.len() == 0 { continue }
+        let said = bare(rest.after).trim()
+        if said.len() > 0 && read_time(head[head.len() - 1]) is .Some(from) && read_time(rest.before) is .Some(to) { all.push(Line { from, to, said: [(from, said)] }) }
+    }
+    all
+}
+
+/// Without the signs of another look, as in `<i>` or `{\\an8}`.
+priv fn bare(text: str) -> str {
+    let out = ""
+    let inside = false
+    for c in text.replace("{\\", "<").chars() {
+        if c == '<' { inside = true } else if inside { if c == '>' || c == '}' { inside = false } } else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+/// All that is said in it.
+pub fn Line.text(l: Line) -> str { l.so_far(std.f64.INFINITY) }
+
+/// What of it was said up to `t`.
+pub fn Line.so_far(l: Line, t: f64) -> str {
+    let out = ""
+    for (at, piece) in l.said { if at <= t { out.push(piece) } }
+    out
+}
+
+/// The time in `00:01:02,345`.
+priv fn read_time(text: str) -> Option<f64> {
+    let all: f64 = 0.0
+    for part in text.trim().replace(",", ".").split(":") {
+        let x = std.num.parse_f64(part) catch { std.Malformed { .. } => return .None }
+        all = all * 60.0 + x
+    }
+    .Some(all)
+}
+
+priv fn digits(n: u64, places: u64) -> str {
+    let out = "${n}"
+    while out.len() < places { out = "0${out}" }
+    out
+}
+
+priv fn write_time(t: f64) -> str {
+    let n = (t * 1000.0 + 0.5).to_u64()
+    "${digits(n / 3_600_000, 2)}:${digits(n / 60_000 % 60, 2)}:${digits(n / 1000 % 60, 2)},${digits(n % 1000, 3)}"
+}
+
+/// How much of the clip up to `t` is left without `cuts`.
+priv fn kept(t: f64, cuts: Vec<(f64, f64)>) -> f64 {
+    let gone: f64 = 0.0
+    for (a, b) in cuts { gone += std.num.clamp(t, a, b) - a }
+    t - gone
+}
+
+/// The lines that show at `t`, the last at the bottom, and how much of a line they have yet to move up.
+pub fn showing(all: Vec<Line>, t: f64) -> (Vec<str>, f64) {
+    let rows: Vec<str> = []
+    let last: Option<u64> = .None
+    for i in 0..all.len() { if all[i].from <= t && t < all[i].to { last = .Some(i) } }
+    let .Some(n) = last else { return (rows, 0.0) }
+    let age = (t - all[n].from) / 0.2
+    // The one that has just gone is still on its way out.
+    let low = if n < 6 { 0 } else { n - 6 }
+    let follows = false
+    for i in low..n {
+        let l = all[i].clone()
+        if t < l.to { follows = true } else if !(age < 1.0 && i + 2 == n && l.to >= all[n].from - 0.01) { continue }
+        for x in l.text().trim().lines() { rows.push(x.clone()) }
+    }
+    for x in all[n].so_far(t).trim().lines() { rows.push(x.clone()) }
+    let left = 1.0 - std.num.min(age, 1.0)
+    (rows, if follows { left * left * left } else { 0.0 })
+}
+
+/// `text` in rows of at most `most` characters.
+pub fn wrap(text: str, most: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    let row = ""
+    for word in text.split(" ") {
+        if row.len() > 0 && row.len() + word.len() >= most { rows.push(std.mem.take(mut row)) }
+        if row.len() > 0 { row.push(" ") }
+        row.push(word)
+    }
+    rows.push(row)
+    rows
+}
+
+/// The subtitles from `start` to `end` as a file with the times of the clip, from which `cuts` are left out.
+pub fn clip_words(all: Vec<Line>, heard: bool, start: f64, end: f64, cuts: Vec<(f64, f64)>) -> str {
+    let out = ""
+    let n: u64 = 0
+    for i in 0..all.len() {
+        // What was heard stays under the next line. In a file it goes when the next one comes.
+        let last = if heard && i + 1 < all.len() { std.num.min(all[i].to, all[i + 1].from) } else { all[i].to }
+        let from = kept(std.num.clamp(all[i].from, start, end) - start, cuts)
+        let to = kept(std.num.clamp(last, start, end) - start, cuts)
+        if to - from < 0.05 { continue }
+        n += 1
+        out.push("${n}\n${write_time(from)} --> ${write_time(to)}\n${all[i].text().trim()}\n\n")
+    }
+    out
+}

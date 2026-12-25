@@ -1,0 +1,897 @@
+namespace klisha
+
+priv const HD: Source = Source { width: 1920.0, height: 1080.0, fps: 30.0 }
+
+priv const INFO: str = "{\"title\":\"A/B: test\",\"duration\":100.0,\"formats\":[
+{\"format_id\":\"sb0\",\"ext\":\"mhtml\",\"protocol\":\"mhtml\",\"vcodec\":\"none\",\"acodec\":\"none\",\"url\":\"https://x/s\"},
+{\"format_id\":\"140\",\"ext\":\"m4a\",\"protocol\":\"https\",\"vcodec\":\"none\",\"acodec\":\"mp4a.40.2\",\"tbr\":129,\"abr\":129,\"audio_channels\":2,\"language_preference\":10,\"url\":\"https://x/a\"},
+{\"format_id\":\"140-dub\",\"ext\":\"m4a\",\"protocol\":\"https\",\"vcodec\":\"none\",\"acodec\":\"mp4a.40.2\",\"tbr\":300,\"audio_channels\":2,\"language_preference\":-1,\"url\":\"https://x/dub\"},
+{\"format_id\":\"258\",\"ext\":\"m4a\",\"protocol\":\"https\",\"vcodec\":\"none\",\"acodec\":\"mp4a.40.2\",\"tbr\":387,\"audio_channels\":6,\"language_preference\":10,\"url\":\"https://x/51\"},
+{\"format_id\":\"312\",\"ext\":\"mp4\",\"protocol\":\"m3u8_native\",\"vcodec\":\"avc1.64\",\"acodec\":\"none\",\"width\":1920,\"height\":1080,\"fps\":30,\"tbr\":7000,\"url\":\"https://x/h\",\"manifest_url\":\"https://x/master\"},
+{\"format_id\":\"136\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1.4D\",\"acodec\":\"none\",\"width\":1280,\"height\":720,\"fps\":30,\"tbr\":1200,\"vbr\":1200,\"url\":\"https://x/720\"},
+{\"format_id\":\"137\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1.64\",\"acodec\":\"none\",\"width\":1920,\"height\":1080,\"fps\":30,\"tbr\":3500,\"vbr\":3500,\"url\":\"https://x/1080\",\"http_headers\":{\"User-Agent\":\"UA\"},\"cookies\":\"a=b; Domain=.x; Path=/; Secure; c=d; Domain=.x\"},
+{\"format_id\":\"401\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"av01.0\",\"acodec\":\"none\",\"width\":3840,\"height\":2160,\"fps\":30,\"tbr\":8800,\"vbr\":8800,\"url\":\"https://x/4k\"}]}"
+
+priv fn media() -> Media { Media.parse(INFO) catch { _ => Media {} } }
+
+priv fn opened(seconds: f64) -> State {
+    let s = State {}
+    let _ = step(mut s, .Open { seconds, title: "A/B: test?", source: HD })
+    s
+}
+
+priv fn kinds(acts: Vec<Act>) -> str {
+    let out = ""
+    for a in acts { out.push(match a { .Seek(_) => "seek ", .Play => "play ", .Pause => "pause ", .Take => "take ", .Encode => "encode ", .Cancel => "cancel ", .Save { .. } => "save " }) }
+    out
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.001 }
+
+test "the best picture, the makers' sound, then the smaller sizes in H.264" {
+    let m = media()
+    assert m.source.width == 3840.0 && m.source.codec is .Some(.Av1) && m.source.own_kbps == 8800.0 && m.source.audio_kbps == 129.0
+    assert m.streams[m.picks[0].picture].id == "401"
+    assert m.picks[0].sound is .Some(i) && m.streams[i].id == "140"
+    assert m.source.ready.len() == 2 && m.picks.len() == 3
+    // Of the same size and codec, a file goes before a list.
+    assert m.streams[m.picks[1].picture].id == "137" && m.streams[m.picks[2].picture].id == "136"
+    let p = m.preview(Settings {}) ?? Preview {}
+    assert p.video == "https://x/h" && p.audio == ""
+    assert m.streams[m.picks[1].picture].headers == "User-Agent: UA\r\nCookie: a=b; c=d\r\n"
+}
+
+test "ffmpeg is told to copy both streams from the start of the clip" {
+    let args = std.text.join(media().fetch_args(.Some(0), 5.0, 2.5, "/o.mp4"), " ")
+    assert args.contains("-ss 5 -i https://x/1080 ") && args.contains("-ss 5 -i https://x/a -t 2.5 -map 0:v:0 -map 1:a:0")
+    assert args.contains("-request_size 4000000") && args.contains("-c:v copy")
+    let made = std.text.join(encode_args(make_plan(HD, 10.0, 60.0) ?? Plan {}, [], "/i", "/o"), " ")
+    assert made.contains("h264_videotoolbox") && made.contains("scale=854:480") && made.contains("-t 60 ")
+}
+
+test "a film opens whole, on the timeline and in the clip" {
+    let s = opened(600.0)
+    assert s.start == 0.0 && s.end == 600.0 && s.from == 0.0 && s.to == 600.0
+    let u = opened(20.0)
+    assert u.end == 20.0 && u.to == 20.0 && u.name == "A B test"
+}
+
+test "dragging keeps the handles in order and snaps" {
+    let s = opened(20.0)
+    assert kinds(step(mut s, .Grab { at: 0.01, near: 0.02 })) == ""
+    assert s.grip is .Some(.Start)
+    assert kinds(step(mut s, .Pull { at: 0.5, near: 0.0 })) == "seek " && near(s.start, 10.0)
+    let _ = step(mut s, .Drop)
+    let _ = step(mut s, .Grab { at: 1.0, near: 0.02 })
+    assert s.grip is .Some(.End)
+    let _ = step(mut s, .Pull { at: 0.503, near: 0.0 })
+    let _ = step(mut s, .Pull { at: 0.001, near: 0.0 })
+    assert near(s.end, 10.1)
+    let _ = step(mut s, .Drop)
+    let _ = step(mut s, .Grab { at: 0.8, near: 0.02 })
+    let _ = step(mut s, .Pull { at: 0.507, near: 0.02 })
+    assert s.snapped && near(s.head, 10.1)
+}
+
+test "playing stops at the end of the cut, and goes on from there" {
+    let s = opened(100.0)
+    s.start = 20.0
+    s.end = 30.0
+    s.head = 29.0
+    assert kinds(step(mut s, .Toggle)) == "play "
+    let _ = step(mut s, .Tick { at: 29.9, playing: true })
+    assert kinds(step(mut s, .Tick { at: 29.98, playing: true })) == "pause seek " && s.head == 30.0
+    let _ = step(mut s, .Toggle)
+    assert kinds(step(mut s, .Tick { at: 30.05, playing: true })) == ""
+}
+
+test "setting the start past the end moves the cut" {
+    let s = opened(600.0)
+    s.end = 30.0
+    s.head = 100.0
+    let _ = step(mut s, .StartHere)
+    assert s.start == 100.0 && s.end == 130.0
+    s.head = 50.0
+    let _ = step(mut s, .EndHere)
+    assert s.start == 20.0 && s.end == 50.0
+}
+
+test "zooming keeps the place under the pointer and marks are never crowded" {
+    let s = opened(600.0)
+    let _ = step(mut s, .Zoom { by: 0.5, near: .Some(0.25) })
+    assert near(s.from, 75.0) && near(s.to, 375.0)
+    for _ in 0..12 {
+        let big: u64 = 0
+        for (_, on) in s.ticks() { if on { big += 1 } }
+        assert big >= 1 && big <= 11
+        let _ = step(mut s, .Zoom { by: 0.5, near: .None })
+    }
+    assert near(s.to - s.from, 1.0) && s.by_picture()
+    for _ in 0..20 { let _ = step(mut s, .Zoom { by: 2.0, near: .None }) }
+    assert s.from == 0.0 && s.to == 600.0
+}
+
+test "plans fit the limit and shrink the picture when they must" {
+    let .Some(big) = make_plan(HD, 50.0, 10.0) else { assert false; return }
+    assert big.width == 1920.0
+    let .Some(small) = make_plan(HD, 8.0, 60.0) else { assert false; return }
+    assert small.height < 1080.0 && (small.video_kbps + small.audio_kbps) * 60.0 / 8.0 < 8000.0
+    assert make_plan(HD, 0.1, 100.0) is .None
+}
+
+test "a file that came out too big is encoded again, then saved" {
+    let s = opened(20.0)
+    let _ = step(mut s, .Pick(.Size))
+    assert kinds(step(mut s, .Export { ask: false })) == "take "
+    let _ = step(mut s, .StartHere)
+    assert kinds(step(mut s, .Taken)) == "encode "
+    let first = s.plan.video_kbps
+    assert kinds(step(mut s, .Encoded(10_500_000.0))) == "encode " && s.tries == 2 && s.plan.video_kbps < first
+    let acts = step(mut s, .Encoded(9_800_000.0))
+    assert kinds(acts) == "save " && !s.busy()
+    assert acts[0] == (Act.Save { name: "A B test (0.00.0-0.20.0).mp4", ask: false })
+    assert s.bytes() == "~9.8 MB" && s.note == ""
+}
+
+test "original copies, custom takes what the site has ready, and small files come from small versions" {
+    let m = media()
+    let s = State {}
+    let _ = step(mut s, .Open { seconds: 100.0, title: "x", source: m.source })
+    assert s.planned() is .Some(p) && p.copy && s.version() is .None
+    assert s.own()[0] == "2160p" && s.own()[2] == "AV1" && s.own()[3] == "8.8 Mbps"
+    let _ = step(mut s, .Pick(.Custom))
+    let lines = s.choices(.Lines)
+    assert lines[0].label == "2160p" && lines[0].on
+    for c in lines { if c.label == "1080p" { let _ = step(mut s, c.event.clone()) } }
+    assert s.planned() is .Some(p) && p.copy && p.ready is .Some(0) && p.codec == .Avc
+    let _ = step(mut s, .Encoder(.Hevc))
+    assert s.planned() is .Some(p) && !p.copy && p.codec == .Hevc
+    let _ = step(mut s, .Pick(.Size))
+    let _ = step(mut s, .Size("3"))
+    assert s.planned() is .Some(p) && !p.copy && p.height < 1080.0 && s.version() is .Some(1)
+}
+
+test "every size on the slider can be made" {
+    let s = State {}
+    let _ = step(mut s, .Open { seconds: 100.0, title: "x", source: media().source })
+    let _ = step(mut s, .Pick(.Size))
+    for i in 0..=20 {
+        let _ = step(mut s, .Slide(i.to_f64() / 20.0))
+        assert s.planned() is .Some(_) && s.problem() == ""
+    }
+    let _ = step(mut s, .Size("x"))
+    assert s.problem() == "Enter a size in MB"
+}
+
+test "errors of the programs are said as they are" {
+    assert complaint("WARNING: old\nERROR: [youtube] x: Video unavailable\n  more\n") == "ERROR: [youtube] x: Video unavailable"
+    assert Fault.Said("ERROR: odd").say() == "ERROR: odd" && Fault.Missing("ffmpeg").say().contains("brew install ffmpeg")
+    assert Fault.Said("ERROR: x: The read operation timed out").passes() && !Fault.Said("ERROR: x: Private video").passes()
+    assert brief("one two three", 8) == "one two …"
+}
+
+test "the mouse drags the end of the clip on the real bar" {
+    let a = App { open: true, film: .Ready, trims: true }
+    a.act(.Open { seconds: 20.0, title: "Film", source: HD })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    // The pictures begin 66 points from the left and are 720 wide. The handle is beside them.
+    for e in [ui.Input.Down { x: 791.0, y: 463.0 }, ui.Input.Move { x: 426.0, y: 463.0 }, ui.Input.Up { x: 426.0, y: 463.0 }] {
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        if e is .Down { .. } { assert a.state.grip is .Some(.End) }
+    }
+    assert near(a.state.end, 10.0) && a.state.grip is .None
+}
+
+test "a list picks what is clicked, and closes when the press is beside it" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    a.act(.Prepare)
+    a.act(.Pick(.Custom))
+    let w = ui.Scene.open<Msg>(1024, 818.0, 722.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    // The list of codecs, HEVC in it, the list again, then the empty part of the window.
+    let spots: Vec<(f32, f32)> = [(610.0, 374.0), (610.0, 443.0), (610.0, 374.0), (60.0, 604.0)]
+    for i in 0..4 {
+        let (x, y) = spots[i]
+        for e in [ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+        assert (a.menu is .Some(_)) == (i % 2 == 0)
+    }
+    assert a.state.codec is .Some(.Hevc) && a.state.exporting
+}
+
+test "the film's own language wins over dubbing, in the preview and in every file" {
+    let film = "{\"title\":\"x\",\"duration\":100.0,\"formats\":[
+{\"format_id\":\"en\",\"ext\":\"m4a\",\"protocol\":\"https\",\"vcodec\":\"none\",\"acodec\":\"mp4a.40.2\",\"abr\":129,\"language\":\"en-US\",\"language_preference\":5,\"url\":\"https://x/en\"},
+{\"format_id\":\"pl\",\"ext\":\"m4a\",\"protocol\":\"https\",\"vcodec\":\"none\",\"acodec\":\"mp4a.40.2\",\"abr\":129,\"language\":\"pl\",\"language_preference\":10,\"url\":\"https://x/pl\"},
+{\"format_id\":\"136\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1\",\"acodec\":\"none\",\"width\":1280,\"height\":720,\"tbr\":1200,\"url\":\"https://x/720\"},
+{\"format_id\":\"18\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1\",\"acodec\":\"mp4a.40.2\",\"width\":640,\"height\":360,\"tbr\":600,\"language\":\"en\",\"url\":\"https://x/360\"}]}"
+    let m = Media.parse(std.bytes.of_str(film))?
+    let p = m.preview(Settings {}) ?? Preview {}
+    assert p.video == "https://x/720" && p.audio == "https://x/pl"
+    assert m.picks.len() == 2
+    for pick in m.picks { assert pick.sound is .Some(i) && m.streams[i].id == "pl" }
+}
+
+test "the export is a popup that a press beside it, its cross and Escape close" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 722.0)
+    let shell = ui.FakeShell {}
+    let draws: Vec<(f32, f32)> = [(60.0, 600.0), (685.0, 247.0)]
+    for i in 0..3 {
+        a.act(.Prepare)
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        assert a.state.exporting
+        // A press on the popup itself, over the film that is under it, changes nothing.
+        let events: Vec<ui.Input> = [ui.Input.Down { x: 300.0, y: 488.0 }, ui.Input.Up { x: 300.0, y: 488.0 }]
+        for e in events { w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) }) }
+        assert a.state.exporting && a.state.head == 0.0 && a.state.grip is .None
+        let last: Vec<ui.Input> = if i < 2 { [ui.Input.Down { x: draws[i].0, y: draws[i].1 }, ui.Input.Up { x: draws[i].0, y: draws[i].1 }] } else { [ui.Input.Key { key: .Escape, mods: ui.Mods {} }] }
+        for e in last { w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) }) }
+        assert !a.state.exporting
+    }
+}
+
+test "the mark of the chosen mode slides to the next one, then rests" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    a.act(.Prepare)
+    let w = ui.Scene.open<Msg>(1024, 818.0, 722.0)
+    let shell = ui.FakeShell {}
+    let moves: [(u64, bool); 4] = [(1, false), (17, true), (100, true), (5_000, false)]
+    for (at, moving) in moves {
+        if at == 17 { ui.dispatch_with(mut w, mut a, .Do(.Pick(.Original)), { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c }) }
+        w.input_with(mut a, .Tick { now_ns: at * 1_000_000 }, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        assert w.wants_frame_now() == moving
+    }
+}
+
+test "an export starts at the lines from the settings, or at the film's own when it has fewer" {
+    for lines in [1080.0f64, 0.0] {
+        let s = State {}
+        let _ = step(mut s, .Open { seconds: 100.0, title: "Film", source: Source { width: 3840.0, height: 2160.0, fps: 30.0, kbps: 16_000.0 } })
+        let _ = step(mut s, .Defaults { lines, fps: 60.0 })
+        assert s.lines == lines && s.fps == 0.0
+    }
+    let small = State {}
+    let _ = step(mut small, .Open { seconds: 100.0, title: "Film", source: Source { width: 1280.0, height: 720.0, fps: 60.0, kbps: 3_000.0 } })
+    let _ = step(mut small, .Defaults { lines: 1080.0, fps: 30.0 })
+    assert small.lines == 0.0 && small.fps == 30.0
+}
+
+test "settings come back as they were saved, and broken ones are the usual ones" {
+    provide { std.sys.MemFs } {
+        assert Settings.load("/a/b/settings.json") == Settings {}
+        let s = Settings { preview: 480.0, lines: 0.0, fps: 25.0 }
+        s.save("/a/b/settings.json")?
+        assert Settings.load("/a/b/settings.json") == s
+        std.sys.write_text("/a/b/settings.json", "{\"preview\":-7,\"lines\":0,\"fps\":0}")?
+        assert Settings.load("/a/b/settings.json") == Settings {}
+        // As saved before there were pictures a second of the preview.
+        std.sys.write_text("/a/b/settings.json", "{\"preview\":1080.0,\"lines\":360.0,\"fps\":0.0}")?
+        assert Settings.load("/a/b/settings.json") == Settings { preview: 1080.0, lines: 360.0 }
+        // As saved when there were more kinds of parts.
+        std.sys.write_text("/a/b/settings.json", "{\"preview\":480.0,\"ads\":{\"sponsor\":2.0,\"own\":1.0,\"credits\":2.0,\"no_music\":1.0}}")?
+        let older = Settings.load("/a/b/settings.json")
+        assert older.preview == 480.0 && older.get(.Of(.Own)) == SHOW
+        s.put(.Of(.Break), JUMP)
+        s.save("/a/b/settings.json")?
+        assert Settings.load("/a/b/settings.json") == s && s.get(.Of(.Break)) == JUMP && s.get(.Of(.Sponsor)) == JUMP
+    }
+}
+
+test "a button says what it does, after a moment and inside the window" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let now: u64 = 1
+    let spots: [(f32, f32, bool); 7] = [(76.0, 463.0, false), (40.0, 463.0, true), (742.0, 463.0, true), (778.0, 463.0, true), (714.0, 20.0, true), (316.0, 20.0, false), (400.0, 200.0, false)]
+    for (x, y, says) in spots {
+        w.input_with(mut a, .Move { x, y }, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        for _ in 0..60 {
+            now += 16
+            w.input_with(mut a, .Tick { now_ns: now * 1_000_000 }, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+        let id = ui.Id.root().child("window").child("hint").child("room").child("look")
+        let at = w.rect_of(id)
+        assert (x, y, at is .Some(_)) == (x, y, says)
+        if at is .Some(r) { assert r.x >= 0.0 && r.x + r.w <= 818.0 && r.y >= 0.0 && r.x <= x && r.x + r.w >= x }
+    }
+}
+
+test "the place of the film is the same for every film" {
+    for (width, height) in [(1920.0f64, 1080.0f64), (3412.0, 1902.0), (1920.0, 800.0), (1080.0, 1920.0)] {
+        let a = App { film: .Ready }
+        a.act(.Open { seconds: 100.0, title: "Film", source: Source { width, height, ..media().source } })
+        a.open = true
+        let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        assert w.rect_of(ui.Id.root().child("window").child("root").child("player")) is .Some(r) && r.w == 802.0 && r.h == 451.0
+    }
+}
+
+test "the film has its buttons on it, and a press between them still plays" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 714.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let now: u64 = 1
+    // Sound, the gear, Advanced, the frame rate, 60 of it, beside the popup, the film.
+    let spots: Vec<(f32, f32)> = [(76.0, 463.0), (742.0, 463.0), (688.0, 417.0), (510.0, 359.5), (510.0, 427.5), (100.0, 200.0), (400.0, 463.0)]
+    for i in 0..spots.len() {
+        let (x, y) = spots[i]
+        let events: Vec<ui.Input> = [ui.Input.Move { x, y }]
+        for _ in 0..40 { now += 16; events.push(ui.Input.Tick { now_ns: now * 1_000_000 }) }
+        events.push(ui.Input.Down { x, y })
+        events.push(ui.Input.Up { x, y })
+        for e in events {
+            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+        match i {
+            0 => assert a.muted
+            1 => assert a.page is .Some(.Main)
+            2 => assert a.page is .Some(.Advanced)
+            3 => assert a.page is .Some(.Of(.Fps))
+            4 => assert a.page is .Some(.Advanced) && a.settings.fps == 60.0
+            5 => assert a.page is .None && !a.state.playing
+            _ => assert a.state.playing
+        }
+    }
+}
+
+test "opening the export leaves the film where it is" {
+    let s = State {}
+    let _ = step(mut s, .Open { seconds: 100.0, title: "Film", source: media().source })
+    s.head = 40.0
+    let acts = step(mut s, .Prepare)
+    assert s.exporting && s.head == 40.0 && acts.len() == 0
+}
+
+test "the volume slides out of the speaker and follows the pointer" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 714.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let events: Vec<ui.Input> = [ui.Input.Move { x: 76.0, y: 463.0 }]
+    for t in 1..60u64 { events.push(ui.Input.Tick { now_ns: t * 16_000_000 }) }
+    // Its track goes from 102 to 190. The pointer leaves the film while it holds the knob.
+    for e in [ui.Input.Move { x: 146.0, y: 463.0 }, ui.Input.Down { x: 146.0, y: 463.0 }, ui.Input.Move { x: 124.0, y: 608.0 }] { events.push(e.clone()) }
+    for t in 60..120u64 { events.push(ui.Input.Tick { now_ns: t * 16_000_000 }) }
+    for e in events {
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    }
+    assert a.louder && near(a.volume(), 0.25) && !a.state.playing
+    for e in [ui.Input.Move { x: 20.0, y: 608.0 }, ui.Input.Up { x: 20.0, y: 608.0 }] {
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    }
+    assert !a.louder && a.muted
+    update(mut a, .Mute)
+    assert a.volume() > 0.05
+}
+
+test "the volume shows when the pointer comes to where it is" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 714.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let events: Vec<ui.Input> = [ui.Input.Move { x: 400.0, y: 300.0 }]
+    for t in 1..40u64 { events.push(ui.Input.Tick { now_ns: t * 16_000_000 }) }
+    events.push(ui.Input.Move { x: 146.0, y: 463.0 })
+    for t in 40..80u64 { events.push(ui.Input.Tick { now_ns: t * 16_000_000 }) }
+    events.push(ui.Input.Down { x: 146.0, y: 463.0 })
+    for e in events {
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    }
+    assert a.louder && near(a.volume(), 0.5)
+}
+
+test "with the settings open, the gear and the lines light up under the pointer, and the gear closes them" {
+    let a = App { open: true, film: .Ready, page: .Some(.Main) }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 714.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let menu = ui.Id.root().child("window").child("settings")
+    let gear = menu.child("corner").child("cog").child("press")
+    let line = menu.child("place").child("card").child("Advanced").child("press")
+    let events: Vec<(ui.Input, ui.Id)> = [(.Move { x: 742.0, y: 463.0 }, gear), (.Move { x: 688.0, y: 417.0 }, line), (.Move { x: 742.0, y: 463.0 }, gear)]
+    for (e, id) in events {
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        assert w.hovered() == id
+    }
+    let press: Vec<ui.Input> = [ui.Input.Down { x: 742.0, y: 463.0 }, ui.Input.Up { x: 742.0, y: 463.0 }]
+    for e in press {
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    }
+    assert a.page is .None
+}
+
+test "the film shows that it waits, but not for a moment's wait" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 714.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let sign = ui.Id.root().child("window").child("root").child("player").child("middle").child("waits")
+    a.waiting = true
+    w.invalidate()
+    for i in 1..=60u64 {
+        w.input_with(mut a, .Tick { now_ns: i * 16_000_000 }, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        if i == 5 { assert w.rect_of(sign) is .None }
+    }
+    let .Some(r) = w.rect_of(sign) else { assert false; return }
+    assert near(r.x.to_f64() + 16.0, 409.0)
+    a.waiting = false
+    w.invalidate()
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    assert w.rect_of(sign) is .None
+}
+
+test "the volume is said above its knob while it is moved, and not before" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 714.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let look = ui.Id.root().child("window").child("hint").child("room").child("look")
+    let events: Vec<ui.Input> = [ui.Input.Move { x: 400.0, y: 300.0 }]
+    for t in 1..40u64 { events.push(ui.Input.Tick { now_ns: t * 16_000_000 }) }
+    events.push(ui.Input.Move { x: 146.0, y: 463.0 })
+    for t in 40..90u64 { events.push(ui.Input.Tick { now_ns: t * 16_000_000 }) }
+    events.push(ui.Input.Down { x: 146.0, y: 463.0 })
+    for e in events {
+        if e is .Down { .. } { assert w.rect_of(look) is .None }
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    }
+    // From nothing at 102 to all of it at 190.
+    for x in [102.0f32, 124.0, 146.0, 190.0] {
+        w.input_with(mut a, .Move { x, y: 463.0 }, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        let .Some(at) = w.rect_of(look) else { assert false; return }
+        assert std.f32.abs(at.x + at.w / 2.0 - x) < 1.0 && at.y + at.h < 462.0
+    }
+}
+
+test "Escape closes the list of the export settings, then their popup" {
+    let a = App { open: true, page: .Some(.Of(.Fps)) }
+    update(mut a, .Leave)
+    assert a.page is .Some(.Advanced)
+    update(mut a, .Leave)
+    assert a.page is .None
+}
+
+priv fn shown(id: str, codec: str, lines: u64, fps: u64, protocol: str) -> str {
+    "{\"format_id\":\"${id}\",\"ext\":\"mp4\",\"protocol\":\"${protocol}\",\"vcodec\":\"${codec}\",\"acodec\":\"none\",\"width\":${lines * 2},\"height\":${lines},\"fps\":${fps},\"tbr\":900,\"url\":\"https://x/${id}\"}"
+}
+
+test "the qualities are those of the film, with their pictures a second" {
+    let list: Vec<str> = [
+        shown("a", "vp09.00", 2160, 60, "m3u8_native"), shown("b", "av01", 1440, 60, "https"), shown("c", "vp09.00", 1080, 60, "m3u8_native")
+        shown("d", "avc1", 1080, 60, "m3u8_native"), shown("e", "avc1", 1080, 30, "m3u8_native"), shown("f", "avc1", 720, 30, "m3u8_native"), shown("g", "avc1", 480, 30, "https"), shown("h", "avc1", 720, 15, "m3u8_native")
+    ]
+    let m = Media.parse(std.bytes.of_str("{\"title\":\"x\",\"duration\":100.0,\"formats\":[${std.text.join(list, ",")}]}"))?
+    let said = ""
+    for l in m.looks() { said.push("${l.label()} ${m.streams[l.stream].id}, ") }
+    assert said == "2160p60 a, 1080p60 d, 1080p e, 720p f, "
+    // The nearest to what is wanted, also in a film that does not have it.
+    for (lines, fps, id) in [(1080.0f64, 0.0f64, "d"), (1080.0, 30.0, "e"), (1440.0, 60.0, "d"), (4320.0, 60.0, "a"), (240.0, 60.0, "f")] {
+        assert m.look(Settings { preview: lines, preview_fps: fps }) is .Some(l) && m.streams[l.stream].id == id
+    }
+    let a = App { open: true, media: m, settings: Settings { preview: 1080.0 }, page: .Some(.Quality) }
+    let looks = a.media.looks()
+    update(mut a, .Watch(looks[1]))
+    assert !a.other && a.page is .Some(.Main) && a.settings.preview_fps == 60.0
+    update(mut a, .Watch(looks[2]))
+    assert a.other && a.changed && a.settings.preview_fps == 30.0
+}
+
+test "on the whole screen the film has its line and buttons, which go away while it plays alone" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    update(mut a, .Full)
+    a.filled = true
+    let w = ui.Scene.open<Msg>(1024, 1600.0, 1000.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    // The middle of the line, play, the gear, beside the menu, the way back.
+    let spots: Vec<(f32, f32)> = [(800.0, 942.0), (32.0, 972.0), (1532.0, 972.0), (300.0, 300.0), (1568.0, 972.0)]
+    for i in 0..spots.len() {
+        let (x, y) = spots[i]
+        for e in [ui.Input.Move { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+        match i {
+            0 => assert std.f64.abs(a.state.head - 50.0) < 0.2 && !a.state.playing
+            1 => assert a.state.playing
+            2 => assert a.page is .Some(.Main) && a.full
+            3 => assert a.page is .None && a.full
+            _ => assert !a.full
+        }
+    }
+    update(mut a, .Full)
+    update(mut a, .Settings(.Some(.Main)))
+    update(mut a, .Leave)
+    assert a.full && a.page is .None
+    update(mut a, .Leave)
+    assert !a.full
+}
+
+test "the line on the whole screen shows a small picture of where the pointer is" {
+    let film = "{\"title\":\"x\",\"duration\":100.0,\"formats\":[
+{\"format_id\":\"sb1\",\"ext\":\"mhtml\",\"protocol\":\"mhtml\",\"format_note\":\"storyboard\",\"vcodec\":\"none\",\"acodec\":\"none\",\"width\":80,\"height\":45,\"fps\":0.1,\"rows\":5,\"columns\":5,\"fragments\":[{\"url\":\"https://x/small\"}]},
+{\"format_id\":\"sb0\",\"ext\":\"mhtml\",\"protocol\":\"mhtml\",\"format_note\":\"storyboard\",\"vcodec\":\"none\",\"acodec\":\"none\",\"width\":320,\"height\":180,\"fps\":0.1,\"rows\":2,\"columns\":3,\"fragments\":[{\"url\":\"https://x/1\"},{\"url\":\"https://x/2\"}]},
+{\"format_id\":\"18\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1\",\"acodec\":\"mp4a.40.2\",\"width\":640,\"height\":360,\"tbr\":600,\"url\":\"https://x/360\"}]}"
+    let m = Media.parse(std.bytes.of_str(film))?
+    assert m.tile(45.0) is .Some(t) && t.sheet == "https://x/1" && t.col == 1 && t.row == 1 && t.size() == (240.0, 135.0)
+    assert m.tile(65.0) is .Some(u) && u.sheet == "https://x/2" && u.col == 0 && u.row == 0
+    assert m.tile(500.0) is .None && media().tile(1.0) is .None
+    let a = App { open: true, film: .Ready, full: true, filled: true, media: m }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 1600.0, 1000.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let events: Vec<ui.Input> = [.Move { x: 800.0, y: 942.0 }, .Down { x: 800.0, y: 942.0 }, .Move { x: 1192.0, y: 700.0 }, .Up { x: 1192.0, y: 700.0 }, .Move { x: 400.0, y: 942.0 }, .Move { x: 400.0, y: 500.0 }]
+    for i in 0..events.len() {
+        w.input_with(mut a, events[i], { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        match i {
+            0 => assert near(a.peeking() ?? 0.0, 0.5) && a.state.head == 0.0
+            1 => assert near(a.state.head, 50.0)
+            2 => assert a.held && near(a.state.head, 75.0)
+            4 => assert !a.held && a.peeking() is .Some(_) && near(a.state.head, 75.0)
+            5 => assert a.peeking() is .None
+            _ => {}
+        }
+    }
+}
+
+test "what SponsorBlock marks is passed over while playing, and cut out of an export when asked" {
+    let film = "{\"title\":\"x\",\"duration\":100.0,\"formats\":[{\"format_id\":\"18\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1\",\"acodec\":\"mp4a.40.2\",\"width\":640,\"height\":360,\"tbr\":600,\"url\":\"https://x/360\"}],
+\"sponsorblock_chapters\":[{\"start_time\":35.0,\"end_time\":50.0,\"category\":\"selfpromo\"},{\"start_time\":20.0,\"end_time\":40.0,\"category\":\"sponsor\"},{\"start_time\":60.0,\"end_time\":70.0,\"category\":\"intro\"}]}"
+    let m = Media.parse(std.bytes.of_str(film))?
+    // In order, and none over another.
+    // Only sponsors at first. Those to pass over are in order, and none over another.
+    assert m.skips(Settings {}) == [Skip { start: 20.0, end: 40.0, ad: .Sponsor, jump: true }]
+    let wanted = Settings {}
+    wanted.put(.Of(.Own), JUMP)
+    wanted.put(.Of(.Break), SHOW)
+    let list = m.skips(wanted)
+    assert list == [Skip { start: 60.0, end: 70.0, ad: .Break }, Skip { start: 20.0, end: 40.0, ad: .Sponsor, jump: true }, Skip { start: 40.0, end: 50.0, ad: .Own, jump: true }]
+    let s = State {}
+    let _ = step(mut s, .Open { seconds: 100.0, title: "x", source: m.source })
+    let _ = step(mut s, .Skips { list: list.clone(), trim: false })
+    let _ = step(mut s, .Tick { at: 19.9, playing: true })
+    assert step(mut s, .Tick { at: 20.1, playing: true }) == [.Seek(50.0)]
+    // Gone there by hand, it is shown.
+    let _ = step(mut s, .Nudge(-20.0))
+    assert step(mut s, .Tick { at: 30.1, playing: true }).len() == 0
+    // A clip that ends in it stops there.
+    s.end = 30.0
+    s.head = 19.9
+    assert step(mut s, .Tick { at: 20.1, playing: true }) == [.Seek(30.0), .Pause, .Seek(30.0)]
+
+    s.start = 10.0
+    s.end = 60.0
+    s.mode = .Original
+    assert s.cuts().len() == 0 && s.planned() is .Some(p) && p.copy && near(p.seconds, 50.0)
+    let _ = step(mut s, .Skips { list, trim: true })
+    assert s.cuts() == [(10.0, 30.0), (30.0, 40.0)]
+    for mode in [Mode.Original, Mode.Custom, Mode.Size] {
+        s.mode = mode
+        assert s.planned() is .Some(q) && !q.copy && near(q.seconds, 20.0)
+    }
+    let made = std.text.join(encode_args(s.planned() ?? Plan {}, s.cuts(), "/i", "/o"), " ")
+    assert made.contains("select='not(between(t,10") && made.contains("-af aselect=")
+    assert s.facts().contains("parts cut out")
+    s.start = 25.0
+    s.end = 45.0
+    assert s.problem() == "Everything in this clip is cut out"
+}
+
+test "the popup has two sides, and Escape leads from a list to its own" {
+    let a = App { open: true, film: .Ready, page: .Some(.Advanced) }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 714.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    // SponsorBlock, the list of the last kind, the last thing in it, Export.
+    let spots: Vec<(f32, f32)> = [(480.0, 275.5), (510.0, 437.5), (510.0, 531.5), (300.0, 275.5)]
+    for i in 0..spots.len() {
+        let (x, y) = spots[i]
+        for e in [ui.Input.Move { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+        match i {
+            0 => assert a.page is .Some(.Ads)
+            1 => assert a.page is .Some(.Of(.Of(.Break)))
+            2 => assert a.page is .Some(.Ads) && a.changed && a.settings.get(.Of(.Break)) == JUMP
+            _ => assert a.page is .Some(.Advanced)
+        }
+    }
+    a.page = .Some(.Of(.Of(.Break)))
+    update(mut a, .Leave)
+    assert a.page is .Some(.Ads)
+}
+
+test "the film has the same line and buttons in the window" {
+    let a = App { open: true, film: .Ready, has_preview: true }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let now: u64 = 1
+    // Play, the middle of the line, the gear, Advanced.
+    let spots: Vec<(f32, f32)> = [(40.0, 463.0), (409.0, 435.0), (742.0, 463.0), (688.0, 417.0)]
+    for i in 0..spots.len() {
+        let (x, y) = spots[i]
+        let events: Vec<ui.Input> = [ui.Input.Move { x, y }]
+        for _ in 0..20 { now += 16; events.push(ui.Input.Tick { now_ns: now * 1_000_000 }) }
+        events.push(ui.Input.Down { x, y })
+        events.push(ui.Input.Up { x, y })
+        for e in events {
+            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+        match i {
+            0 => assert a.state.playing && a.sign
+            1 => assert std.f64.abs(a.state.head - 50.0) < 0.2 && a.peeking() is .Some(_) && w.rect_of(ui.Id.root().child("window").child("peek")) is .Some(_)
+            2 => assert a.page is .Some(.Main) && a.peeking() is .None
+            _ => assert a.page is .Some(.Advanced)
+        }
+    }
+}
+
+test "the list of speeds scrolls to the slowest, and the speed is not a part of the export" {
+    let a = App { open: true, film: .Ready, page: .Some(.Speed) }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    a.acts = []
+    let w = ui.Scene.open<Msg>(1024, 818.0, 711.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    // The last row, over the bottom of the card.
+    let (x, y) = (650.0f32, 433.0f32)
+    for e in [ui.Input.Move { x, y }, ui.Input.Wheel { x, y, dx: 0.0, dy: 900.0 }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    }
+    assert a.speed == 0.25 && a.page is .Some(.Main)
+    assert a.acts.len() == 0 && !a.changed
+}
+
+test "a file on the disk is read as it lies there, turned when the phone was, and taken without the ways of the web" {
+    let said = "{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"mjpeg\",\"width\":600,\"height\":600,\"disposition\":{\"attached_pic\":1}},{\"codec_type\":\"video\",\"codec_name\":\"hevc\",\"width\":1920,\"height\":1080,\"avg_frame_rate\":\"30000/1001\",\"bit_rate\":\"8000000\",\"side_data_list\":[{\"rotation\":-90}]},{\"codec_type\":\"audio\",\"codec_name\":\"pcm_s16le\",\"channels\":2}],\"format\":{\"duration\":\"12.5\",\"bit_rate\":\"8200000\"}}"
+    let m = Media.of_file(std.bytes.of_str(said), "/films/My trip.v2.MOV")?
+    assert m.title == "My trip.v2" && m.duration == 12.5 && m.source.audio
+    assert m.source.width == 1080.0 && m.source.height == 1920.0 && near(m.source.fps, 29.97) && m.source.codec is .Some(.Hevc)
+    assert m.preview(Settings {}) is .Some(p) && p.video == "/films/My trip.v2.MOV"
+    let args = std.text.join(m.fetch_args(.None, 1.0, 2.0, "/out.mp4"), " ")
+    assert !args.contains("request_size") && args.contains("-i /films/My trip.v2.MOV") && args.contains("-c:v copy") && args.contains("-c:a aac")
+    let refused = try Media.of_file(std.bytes.of_str("{\"streams\":[{\"codec_type\":\"audio\"}]}"), "/a/song.mp3")
+    assert refused is .Err(.Said(_))
+}
+
+test "an empty tab has two buttons, and the bar goes to a tab, closes one and opens another" {
+    let a = App { film: .Ready, tabs: [Tab { open: true, url: "https://www.youtube.com/watch?v=x", state: State { name: "Film" } }], at: 1 }
+    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    // The trim and the export, which do nothing here. Paste, open a file, the first tab, its cross, this tab's cross, the plus.
+    for (x, y) in [(714.0f32, 20.0f32), (778.0, 20.0), (413.0, 250.0), (413.0, 290.0), (150.0, 20.0), (280.0, 20.0), (496.0, 20.0), (532.0, 20.0)] {
+        for e in [ui.Input.Move { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+    }
+    assert a.paste && a.browse && !a.state.exporting && !a.trims
+    assert a.moves == [Move.Go(0), Move.Shut(0), Move.Shut(1), Move.New]
+}
+
+test "every tab can be reached and closed, however many there are" {
+    for (n, at) in [(1u64, 0u64), (3, 1), (12, 11), (20, 0), (29, 28), (60, 30), (60, 59)] {
+        let a = App { film: .Ready, at }
+        for _ in 1..n { a.tabs.push(Tab {}) }
+        let w = ui.Scene.open<Msg>(4096, 818.0, 499.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        let r = a.tab_row(818.0)
+        let row = ui.Id.root().child("window").child("tabs")
+        // The bar ends in the window, and a place in it is the tab that is drawn there.
+        let .Some(p) = w.rect_of(row.child("new")) else { fail NotFound {} }
+        assert p.x + p.w <= 818.0 && near(p.x.to_f64(), r.left(r.first + r.shown).to_f64())
+        assert r.first <= at && at < r.first + r.shown && (n > 25 || r.shown == n)
+        for i in r.first..r.first + r.shown {
+            assert w.rect_of(row.child("tab${i}")) is .Some(t) && t.y == p.y && t.h == p.h && r.at(t.x + t.w / 2.0, 20.0) == .Some(i)
+        }
+        // The cross of the open one.
+        let x = r.left(at) + (if r.on < 70.0 { r.on / 2.0 } else { r.on - 16.0 })
+        for e in [ui.Input.Move { x, y: 20.0 }, ui.Input.Down { x, y: 20.0 }, ui.Input.Up { x, y: 20.0 }] {
+            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+        assert a.moves == [Move.Shut(at)]
+    }
+}
+
+test "what is dragged over the window is shown its place on the film, and nothing stays when it leaves" {
+    for filled in [false, true] {
+        let a = App { open: filled, film: .Ready, filled }
+        let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+        let shell = ui.FakeShell {}
+        let window = ui.Id.root().child("window")
+        for on in [true, false] {
+            a.dragged = on
+            w.invalidate()
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+            let zone = w.rect_of(window.child("drop").child("zone"))
+            assert if on { if filled { zone == .Some(ui.Rect.new(0.0, 0.0, 818.0, 499.0)) } else { zone == w.rect_of(window.child("root").child("player")) } } else { zone is .None }
+        }
+    }
+}
+
+test "a tab opens from nothing and closes to nothing, and the row ends where its last one does" {
+    for n in [2u64, 9] {
+        let a = App { film: .Ready, at: n - 1, born: n - 1, id: n - 1 }
+        for i in 1..n { a.tabs.push(Tab { work: Work { tab: i - 1 } }) }
+        let w = ui.Scene.open<Msg>(2048, 818.0, 499.0)
+        let shell = ui.FakeShell {}
+        let row = ui.Id.root().child("window").child("tabs")
+        let clock: u64 = 0
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        let first = a.tab_row(818.0)
+        for opens in [true, false] {
+            if opens {
+                a.tabs.push(Tab { work: Work { tab: n - 1 } })
+                a.at = n
+                a.born = n
+                a.id = n
+            } else {
+                a.tabs.pop()?
+                a.at = n - 1
+                a.id = n - 1
+                a.shut = 1
+                a.gone.push(Gone { n: 1, at: n, face: ("New tab", .Icon(.Plus), false) })
+            }
+            w.invalidate()
+            let wide: Vec<f32> = []
+            for _ in 0..60 {
+                clock += 16_000_000
+                w.input_with(mut a, .Tick { now_ns: clock }, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+                let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+                wide.push(if w.rect_of(row.child(if opens { "tab${n}" } else { "gone1" })) is .Some(r) { r.w } else { 0.0 })
+                // The others give it just as much room as it takes.
+                if n == 9 { assert w.rect_of(row.child("new")) is .Some(p) && near(p.x.to_f64(), first.left(n).to_f64()) }
+            }
+            let full = if opens { a.tab_row(818.0).on } else { first.w }
+            for i in 1..60 { assert if opens { wide[i] >= wide[i - 1] } else { wide[i] <= wide[i - 1] } }
+            assert if opens { wide[0] < full / 2.0 && near(wide[59].to_f64(), full.to_f64()) } else { wide[1] > 0.0 && wide[59] == 0.0 }
+        }
+    }
+}
+
+test "while the pointer closes tabs, the next cross comes under it" {
+    let a = App { at: 2 }
+    for _ in 0..11 { a.tabs.push(Tab {}) }
+    let was = a.tab_row(818.0)
+    a.keep(818.0, 4)
+    let _ = a.tabs.pop()?
+    assert near(a.tab_row(818.0).w.to_f64(), was.w.to_f64()) && near(a.tab_row(818.0).left(5).to_f64(), was.left(5).to_f64())
+    // After the last one, the one before it ends where that did.
+    let row = a.tab_row(818.0)
+    a.keep(818.0, a.tabs.len())
+    let _ = a.tabs.pop()?
+    assert near(a.tab_row(818.0).left(a.tabs.len() + 1).to_f64(), row.left(a.tabs.len() + 2).to_f64())
+    a.kept = 1.0
+    assert a.tab_row(818.0).w > row.w && a.tab_row(818.0).near(400.0, 60.0) && !a.tab_row(818.0).near(400.0, 90.0)
+}
+
+test "the bar to trim on says the time under the pointer, and under the playhead while it is held" {
+    let a = App { open: true, film: .Ready, trims: true }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    a.act(.Zoom { by: 0.5, near: .Some(0.0) })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let y: f32 = 463.0
+    let said = ui.Id.root().child("window").child("peek")
+    let events: Vec<ui.Input> = [.Move { x: 426.0, y }, .Down { x: 426.0, y }, .Up { x: 426.0, y }, .Move { x: 426.0, y: 300.0 }]
+    for i in 0..events.len() {
+        w.input_with(mut a, events[i], { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        match i {
+            0 => assert a.peeking() is .Some(x) && std.f64.abs(a.time_at(x) - 25.0) < 0.2 && a.state.head == 0.0 && w.rect_of(said) is .Some(_)
+            1 => assert a.peeking() is .None && w.rect_of(said) is .Some(_) && std.f64.abs(a.state.head - 25.0) < 0.2
+            2 => assert a.peeking() is .None && w.rect_of(said) is .None && !a.state.playing
+            _ => assert a.peeking() is .None
+        }
+    }
+}
+
+test "a click on the film starts it once, also a double one, and not when it ends elsewhere" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let events: Vec<ui.Input> = [.Move { x: 400.0, y: 200.0 }, .Down { x: 400.0, y: 200.0 }, .Up { x: 400.0, y: 200.0 }, .Down { x: 400.0, y: 200.0 }, .Up { x: 401.0, y: 200.0 }, .Down { x: 400.0, y: 200.0 }, .Up { x: 400.0, y: 540.0 }, .Key { key: .Space }]
+    let plays = [false, false, true, true, false, false, false, false]
+    for i in 0..events.len() {
+        w.input_with(mut a, events[i], { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        assert a.state.playing == plays[i]
+    }
+    assert a.press is .Some(p) && p.space
+}
+
+test "M turns the sound off and on" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    for off in [true, false] {
+        w.input_with(mut a, .Key { key: .Char { ch: 'm' }, mods: ui.Mods {} }, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        assert a.muted == off
+    }
+}
+
+test "on the whole screen what is under the pointer lights up and says what it is" {
+    let a = App { open: true, film: .Ready, filled: true }
+    a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+    let w = ui.Scene.open<Msg>(1024, 1600.0, 1000.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let events: Vec<ui.Input> = [.Move { x: 1568.0, y: 972.0 }]
+    for t in 1..80u64 { events.push(.Tick { now_ns: t * 16_000_000 }) }
+    for e in events {
+        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    }
+    assert w.rect_of(ui.Id.root().child("window").child("hint").child("room").child("look")) is .Some(_)
+}
+
+test "T brings the bar to trim on, in the window and on the whole screen, and Escape takes it away" {
+    for filled in [false, true] {
+        let a = App { open: true, film: .Ready, filled }
+        a.act(.Open { seconds: 100.0, title: "Film", source: media().source })
+        let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        for on in [true, false] {
+            w.input_with(mut a, if on { ui.Input.Key { key: .Char { ch: 't' }, mods: ui.Mods {} } } else { ui.Input.Key { key: .Escape, mods: ui.Mods {} } }, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+            assert a.trims == on && a.trimming() == on
+        }
+    }
+}
+
+test "a time that is looked for has hundredths" {
+    assert stamp(0.09) == "00:00,09" && stamp(83.456) == "01:23,46" && stamp(3723.0) == "1:02:03,00"
+}

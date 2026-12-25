@@ -1,6 +1,4 @@
-.tools
-.work
-.samples
-node_modules
+.blood/
+.build.*
+Klisha.app/
 .DS_Store
-build

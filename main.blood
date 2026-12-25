@@ -1,0 +1,310 @@
+/// Klisha: open a link or a file, choose a clip, save it as MP4. What the panel does is decided in `panel.blood`,
+/// how it looks in `view.blood`; what it asks of the world in `run.blood`.
+namespace klisha
+
+@derive(Copy, Eq, Show)
+pub enum Win { Edit }
+
+/// What happens to the tabs. They are counted from the left, beginning with 0.
+@derive(Copy, Eq, Show)
+pub enum Move { New, Go(u64), Shut(u64) }
+
+/// A tab that does not show: a film with its clip and its export, or nothing yet. The one that shows is in `App` itself.
+pub struct Tab {
+    pub url: str = ""
+    pub error: str = ""
+    pub state: State = State {}
+    pub media: Media = Media {}
+    pub open: bool = false
+    pub looking: bool = false
+    pub has_preview: bool = true
+    pub saved: bool = false
+    pub load: bool = false
+    pub acts: Vec<Act> = []
+    pub track: u64 = 0
+    pub lines: Vec<Line> = []
+    pub lined: Option<u64> = .None
+    pub work: Work = Work {}
+}
+
+/// A tab that was just closed, while its place in the row closes too: the how manieth it was, the place of the tab after it,
+/// how it looks, and for how many turns it stays.
+pub struct Gone { pub n: u64, pub at: u64, pub face: (str, Badge, bool), pub left: u64 = 12 }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Do(Event)
+    /// Opens the link in the clipboard, or a file from the disk.
+    Paste
+    Browse
+    Tab(Move)
+    /// Escape.
+    Leave
+    Mute
+    /// The volume, from 0 to 1, and whether the pointer still holds it.
+    Loud { to: f64, held: bool }
+    /// Opens a page of the settings, or closes them.
+    Settings(Option<Page>)
+    Prefer { pref: Pref, to: f64 }
+    /// Shows the film in another quality.
+    Watch(Look)
+    /// Shows the subtitles, or hides them, or shows those in another language.
+    Words
+    Track(u64)
+    /// Plays the film so many times as fast. An export stays as it is.
+    Speed(f64)
+    /// Opens a list, or closes the one that is open.
+    List(Option<Menu>)
+    Choose(Event)
+    Typing(bool)
+    /// The pointer moves along the timeline or the size bar.
+    Slip { at: f64, near: f64 }
+    Reveal
+    /// The film is pressed, by the pointer or with the space bar.
+    Press { space: bool }
+    /// The pointer lets go of it, over the film or not.
+    Lift { over: bool }
+    /// Fills the screen with the film, or goes back to the window.
+    Full
+    /// Puts the bar to trim on over the film, or takes it away.
+    Trim
+    /// The pointer is on a line of the film, or leaves it. A press on the line of the whole film goes there.
+    Peek { at: Option<f64>, held: bool }
+    Tick
+}
+
+pub struct App {
+    pub state: State = State {}
+    /// The other tabs, in their order, and the place of this one among all of them.
+    pub tabs: Vec<Tab> = []
+    pub at: u64 = 0
+    /// How many tabs there have been, for each to have a folder of its own.
+    pub born: u64 = 0
+    /// Which of them shows, how many have been closed, and those that are still closing.
+    pub id: u64 = 0
+    pub shut: u64 = 0
+    pub gone: Vec<Gone> = []
+    /// The signs of the sites the films are from, and those the window does not have yet.
+    pub signs: Vec<(str, ui.ImageId)> = []
+    pub fresh: Vec<(str, Vec<u8>)> = []
+    /// The part of the bar the tabs share. While the pointer closes them they do not grow, so that the next cross comes under it.
+    pub kept: f32 = 1.0
+    pub moves: Vec<Move> = []
+    /// The last tab was closed, and the app with it.
+    pub done: bool = false
+    /// Links and files to open.
+    pub wants: Vec<str> = []
+    /// Whether this tab only has its turn, while another one shows.
+    pub behind: bool = false
+    /// The link or the file this tab is for.
+    pub url: str = ""
+    pub media: Media = Media {}
+    /// Whether there is a film to trim.
+    pub open: bool = false
+    pub looking: bool = false
+    pub film: Film = Film.Nothing
+    /// Whether the player has no picture to show yet.
+    pub waiting: bool = false
+    /// Whether a film or a link is dragged over the window.
+    pub dragged: bool = false
+    /// Why the film cannot be shown.
+    pub broken: str = ""
+    pub has_preview: bool = true
+    /// Whether the film should fill the screen, whether it does, and whether nothing but it shows there: it plays and the
+    /// pointer rests.
+    pub full: bool = false
+    pub filled: bool = false
+    pub alone: bool = false
+    /// Where the pointer is on the line there, from 0 to 1, and whether it holds it.
+    pub peek: Option<f64> = .None
+    pub held: bool = false
+    pub muted: bool = false
+    /// The volume when not muted, and whether the pointer holds it.
+    pub sound: f64 = 1.0
+    pub louder: bool = false
+    /// How many times as fast the film plays.
+    pub speed: f64 = 1.0
+    pub menu: Option<Menu> = .None
+    pub settings: Settings = Settings {}
+    /// The page of the settings that is open.
+    pub page: Option<Page> = .None
+    /// Which of the subtitles the player shows, what they say, and which of them `lines` are.
+    pub track: u64 = 0
+    pub lines: Vec<Line> = []
+    pub lined: Option<u64> = .None
+    /// Whether the film is being trimmed.
+    pub trims: bool = false
+    /// What the film is held with, and since when. Held for long it goes fast, and then stands still again if it did before.
+    pub press: Option<Press> = .None
+    /// Whether the film says that it was just stopped or started, since `signed` in clock nanoseconds.
+    pub sign: bool = false
+    pub signed: u64 = 0
+    /// Whether the settings are to be saved, and the film shown in another quality.
+    pub changed: bool = false
+    pub other: bool = false
+    /// Keys go to a text field, so they are not shortcuts.
+    pub typing: bool = false
+    /// Where the pointer holds the timeline.
+    pub last: f64 = 0.0
+    pub near: f64 = 0.0
+    /// Whether the last export is saved and nothing has changed since.
+    pub saved: bool = false
+    /// Why the link does not open.
+    pub error: str = ""
+    pub acts: Vec<Act> = []
+    pub load: bool = false
+    pub paste: bool = false
+    pub browse: bool = false
+    pub reveal: bool = false
+    /// Whether the export popup has been drawn, so that the small film can go into it.
+    pub drawn: bool = false
+}
+
+priv const NOT_LINK: str = "This is not a whole link. It should start with https://"
+
+pub fn is_link(text: str) -> bool {
+    let t = text.trim()
+    (t.starts_with("https://") || t.starts_with("http://")) && t.len() > 11 && !t.contains(" ") && !t.contains("\n")
+}
+
+/// The place on the line to show a small picture of.
+pub fn App.peeking(a: App) -> Option<f64> { if (if a.filled { !a.alone } else { !a.state.exporting }) && a.page is .None { a.peek } else { .None } }
+
+/// Whether the bar to trim on shows.
+pub fn App.trimming(a: App) -> bool { a.trims && a.open && !a.state.exporting }
+
+/// The time at a place of that line.
+pub fn App.time_at(a: App, x: f64) -> f64 { if a.trims { a.state.from + x * (a.state.to - a.state.from) } else { x * a.state.duration } }
+
+@derive(Copy, Eq, Show)
+pub struct Press { pub space: bool, pub since: u64 = 0, pub fast: bool = false, pub played: bool = false }
+
+pub fn App.fast(a: App) -> bool { a.press is .Some(p) && p.fast }
+
+/// The film is let go of: a short press stops or starts it.
+pub fn App.lift(mut a: App, over: bool) {
+    let .Some(p) = a.press else { return }
+    a.press = .None
+    if p.fast { if a.state.playing && !p.played { a.act(.Toggle) } } else if over { update(mut a, .Do(.Toggle)) }
+}
+
+/// How loud the film is, from 0 to 1.
+pub fn App.volume(a: App) -> f64 { if a.muted { 0.0 } else { a.sound } }
+
+/// Tells the panel which marked parts matter.
+pub fn App.mark(mut a: App) { let list = a.media.skips(a.settings); a.act(.Skips { list, trim: a.settings.trim }) }
+
+pub fn App.act(mut a: App, move e: Event) { for x in step(mut a.state, move e) { a.acts.push(x.clone()) } }
+
+/// Whether it names a file on the disk.
+pub fn is_file(text: str) -> bool { text.starts_with("/") }
+
+/// Reads what the tab is for, or says why it cannot be read.
+pub fn App.begin(mut a: App) {
+    a.load = is_link(a.url) || is_file(a.url)
+    a.error = if a.load { "" } else { NOT_LINK.clone() }
+}
+
+/// Whether the tab has nothing in it.
+pub fn App.is_blank(a: App) -> bool { !a.open && !a.looking && !a.load }
+
+pub fn update(mut a: App, move msg: Msg) {
+    match msg {
+        .Do(e) => {
+            a.menu = .None
+            if e is .Grab { at, .. } { a.last = at; a.peek = .None }
+            if !(e is .Size(_)) { a.typing = false }
+            a.saved = false
+            let played = a.state.playing
+            let toggles = e is .Toggle
+            a.act(move e)
+            if toggles && a.state.playing != played && a.has_preview { a.sign = true; a.signed = 0 }
+        }
+        .Paste => a.paste = true
+        .Browse => a.browse = true
+        .Tab(m) => a.moves.push(m)
+        .Leave => {
+            if a.menu is .Some(_) { a.menu = .None } else if a.page is .Some(.Of(p)) { a.page = .Some(p.page()) } else if a.page is .Some(_) { a.page = .None } else if a.full { a.full = false } else if a.state.exporting { if !a.state.busy() { update(mut a, .Do(.Back)) } } else if a.trims { update(mut a, .Trim) }
+        }
+        .Settings(page) => a.page = page
+        .Prefer { pref, to } => {
+            a.page = .Some(pref.page())
+            if a.settings.get(pref) == to { return }
+            a.settings.put(pref, to)
+            a.changed = true
+            if a.open && pref != .Words { if pref is .Trim | .Of(_) { a.mark() } else { a.act(.Defaults { lines: a.settings.lines, fps: a.settings.fps }) } }
+        }
+        .Watch(look) => {
+            a.other = a.media.look(a.settings) != .Some(look)
+            a.page = .Some(.Main)
+            a.settings.preview = look.lines
+            a.settings.preview_fps = look.fps
+            a.changed = true
+        }
+        .Words => { a.settings.words = !a.settings.words; a.changed = true; if a.page is .Some(_) { a.page = .Some(.Main) } }
+        .Track(i) => { a.track = i; a.page = .Some(.Main); if !a.settings.words { a.settings.words = true; a.changed = true } }
+        .Speed(to) => { a.speed = to; a.page = .Some(.Main) }
+        // Sound that comes back can be heard.
+        .Mute => { a.muted = !a.muted; a.sound = std.num.max(a.sound, 0.1) }
+        .Loud { to, held } => {
+            a.louder = held
+            a.muted = to < 0.01
+            if !a.muted { a.sound = to }
+        }
+        .List(m) => a.menu = if a.menu == m { .None } else { m }
+        .Choose(e) => update(mut a, .Do(move e))
+        .Typing(on) => a.typing = on
+        .Slip { at, near } => {
+            a.last = at
+            a.near = near
+            if at > 0.0 && at < 1.0 { a.act(.Pull { at, near }) }
+        }
+        .Reveal => a.reveal = true
+        // A key that is held is pressed again and again.
+        .Press { space } => if a.press is .None { a.press = .Some(Press { space }) }
+        .Lift { over } => a.lift(over)
+        .Full => { a.full = !a.full; a.page = .None; a.peek = .None; a.held = false }
+        .Trim => { if a.state.grip is .Some(_) { a.act(.Drop) }; a.trims = !a.trims; a.page = .None; a.peek = .None; a.held = false }
+        .Peek { at, held } => {
+            a.peek = at
+            a.held = held
+            if held && at is .Some(x) { a.act(.Nudge(x * a.state.duration - a.state.head)) }
+        }
+        // Held against an edge, the timeline keeps moving under a pointer that does not.
+        .Tick => {
+            if a.state.grip is .Some(_) && (a.last <= 0.0 || a.last >= 1.0) { let (at, near) = (a.last, a.near); a.act(.Pull { at, near }) }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let w = Work { cache: std.path.join(home, "Library/Caches/com.jckpt.klisha/work"), settings: std.path.join(home, "Library/Application Support/com.jckpt.klisha/settings.json") }
+    let _ = try std.sys.Fs.remove_tree(w.cache)
+    let _ = try std.sys.Fs.make_dir_all(w.cache)
+    let app = App { settings: Settings.load(w.settings) }
+    // `open Klisha.app --args LINK` opens the film at once.
+    if std.sys.Env.arg(0) is .Some(link) && (is_link(link) || is_file(link)) { app.wants.push(link) }
+    provide { ui.WindowHost, Mac, Jobs.Live, Player.Live, Desk.Live } {
+        defer close_all(mut app, mut w)
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        let opened = false
+        while r.next(mut app, { a, mut sh =>
+            let name = if a.open { a.state.name } else { "Klisha" }
+            sh.window_with(.Edit, name, ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(818.0, 499.0), toolbar: .Unified {}, tabbed: true } })
+            sh.every("tick", std.time.millis(if a.state.playing { 33 } else { 50 }), .Tick)
+        }, { win, a, mut v => match win { .Edit => draw(a, mut v) } }, { mut a, move msg, mut _cmds => update(mut a, move msg) }) {
+            if !r.is_open(.Edit) { return if opened { 0 } else { 2 } }
+            opened = true
+            turn(mut app, mut w)
+            if app.done { break }
+            for (site, rgba) in std.mem.take(mut app.fresh) {
+                r.with_window(.Edit) { mut window => app.signs.push((site.clone(), window.upload_image(rgba, SIGN, SIGN))) }
+                r.invalidate(.Edit)
+            }
+            if app.drawn != app.state.exporting { app.drawn = app.state.exporting; r.wake_now() }
+        }
+    }
+    0
+}

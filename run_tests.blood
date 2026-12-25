@@ -1,0 +1,306 @@
+/// The whole way from a link to a saved file, with yt-dlp, ffmpeg, the player and the Finder played by layers.
+namespace klisha
+
+/// How a program that is started will end.
+@derive(Eq, Show)
+priv enum Fate { Ends, Hangs, Fails(Fault) }
+
+priv struct Played {
+    fates: Vec<Fate> = []
+    now: Fate = Fate.Ends
+    started: str = ""
+    killed: u64 = 0
+    saves: Vec<Fault> = []
+    words: str = ""
+}
+
+priv service Director {
+    /// How the next programs end, in order. Those not named end well.
+    fn fates(list: Vec<Fate>)
+    fn refuse_save()
+    /// The programs started so far, and how many were stopped.
+    fn started() -> str
+    fn killed() -> u64
+    /// The file of subtitles that was last saved with a film.
+    fn words_saved() -> str
+}
+
+priv layer Staged: Jobs, Player, Desk, Director {
+    let s: std.sync.Shared<std.sync.Mutex<Played>> = std.sync.Shared.new_mutex<Played>(Played {})
+    fn start(dir: str, tool: str, _args: Vec<str>) -> Job fails { Fault } {
+        std.sync.Shared.with_mutex(s, { mut s =>
+            s.now = s.fates.remove(0) ?? .Ends
+            s.started.push("${tool} ")
+        })
+        Job { dir: dir.clone(), tool: tool.clone(), pid: 1 }
+    }
+    fn look(_job: Job) -> Status fails { Fault } {
+        match std.sync.Shared.with_mutex(s, { mut s => s.now.clone() }) { .Ends => .Done, .Hangs => .Running(0.0), .Fails(f) => fail f }
+    }
+    fn output(_job: Job) -> Vec<u8> fails { Fault } { std.bytes.of_str(INFO) }
+    fn kill(_job: Job) { std.sync.Shared.with_mutex(s, { mut s => s.killed += 1 }) }
+    fn tab(_id: u64) {}
+    fn forget(_id: u64) {}
+    fn open(_film: Preview) -> bool { true }
+    fn why() -> str { "" }
+    fn close() {}
+    fn seen() -> Seen { Seen { film: .Ready } }
+    fn peek(_left: f64, _foot: f64, _tile: Option<Tile>) {}
+    fn show(_screen: Screen, _volume: f64, _speed: f64) {}
+    fn play(_on: bool) {}
+    fn seek(_at: f64) {}
+    fn save(_file: str, words: str, _name: str, _ask: bool) -> bool fails { Fault } {
+        if std.sync.Shared.with_mutex(s, { mut s => s.saves.len() > 0 }) { fail .Unsaved }
+        std.sync.Shared.with_mutex(s, { mut s => s.words = words.clone() })
+        true
+    }
+    fn reveal() {}
+    fn clipboard() -> str { "https://x.y/film" }
+    fn choose() -> str { "/films/holiday.mov" }
+    fn dropped() -> Vec<str> { [] }
+    fn dragged() -> bool { false }
+    fn middle() -> Option<Spot> { .None }
+    fn space() -> bool { false }
+    fn sign(_site: str) -> Vec<u8> { [] }
+    fn pointer() -> Spot { Spot { x: 200.0, y: 20.0, wide: 818.0 } }
+    fn fates(list: Vec<Fate>) { std.sync.Shared.with_mutex(s, { mut s => s.fates = list.clone() }) }
+    fn refuse_save() { std.sync.Shared.with_mutex(s, { mut s => s.saves.push(.Unsaved) }) }
+    fn started() -> str { std.sync.Shared.with_mutex(s, { mut s => s.started.clone() }) }
+    fn words_saved() -> str { std.sync.Shared.with_mutex(s, { mut s => s.words.clone() }) }
+    fn killed() -> u64 { std.sync.Shared.with_mutex(s, { mut s => s.killed }) }
+}
+
+priv fn turns(mut a: App, mut w: Work) needs { Jobs, Player, Desk, std.sys.Clock, std.sys.Fs } { for _ in 0..8 { turn(mut a, mut w) } }
+
+/// A film from the clipboard, with the files ffmpeg would leave.
+priv fn begun(mut a: App, mut w: Work) needs { Jobs, Player, Desk, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/w/0")?
+    std.sys.write_text("/w/0/clip.mp4", "clip")?
+    std.sys.write_text("/w/0/made.mp4", "made")?
+    update(mut a, .Paste)
+    turns(mut a, mut w)
+}
+
+test "from the clipboard to a saved file" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        begun(mut a, mut w)?
+        assert a.open && a.state.name == "A B test"
+        assert !a.state.playing && !a.sign && a.state.start == 0.0
+        update(mut a, .Do(.Pick(.Custom)))
+        update(mut a, .Do(.Encoder(.Hevc)))
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert a.saved && !a.state.busy() && Director.started() == "yt-dlp ffmpeg ffmpeg "
+        // The same clip again is not taken twice.
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert a.saved && Director.started() == "yt-dlp ffmpeg ffmpeg ffmpeg "
+    }
+}
+
+test "a link that does not answer is tried once more, a private one is not" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        Director.fates([.Fails(.Said("ERROR: timed out"))])
+        begun(mut a, mut w)?
+        assert a.open && Director.started() == "yt-dlp yt-dlp "
+        Director.fates([.Fails(.Said("ERROR: Private video"))])
+        a.wants.push("https://x/other")
+        turns(mut a, mut w)
+        assert a.error == "ERROR: Private video" && !a.looking && Director.started() == "yt-dlp yt-dlp yt-dlp "
+    }
+}
+
+test "stale links are read again once, then the export says why it failed" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        begun(mut a, mut w)?
+        Director.fates([.Fails(.Said("HTTP error 403"))])
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert a.saved && Director.started() == "yt-dlp ffmpeg yt-dlp ffmpeg "
+        w.taken = ""
+        Director.fates([.Fails(.Said("HTTP error 403")), .Ends, .Fails(.Said("HTTP error 403"))])
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert !a.saved && !a.state.busy() && a.state.error == "HTTP error 403"
+        w.taken = ""
+        Director.fates([.Fails(.Missing("ffmpeg"))])
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert a.state.error == Fault.Missing("ffmpeg").say()
+    }
+}
+
+test "a program that goes quiet is stopped" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        Director.fates([.Hangs, .Hangs])
+        begun(mut a, mut w)?
+        assert a.looking && Director.killed() == 0
+        std.sys.Clock.sleep(std.time.seconds(91))
+        turns(mut a, mut w)
+        assert a.looking && Director.killed() == 1
+        std.sys.Clock.sleep(std.time.seconds(91))
+        turns(mut a, mut w)
+        assert !a.looking && Director.killed() == 2 && a.error == Fault.Stuck("yt-dlp").say()
+    }
+}
+
+test "a file that cannot be saved is said on the export screen, and cancelling stops ffmpeg" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        begun(mut a, mut w)?
+        Director.refuse_save()
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert !a.saved && a.state.error == Fault.Unsaved.say()
+        w.taken = ""
+        Director.fates([.Hangs])
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        update(mut a, .Do(.Cancel))
+        turns(mut a, mut w)
+        assert !a.state.busy() && w.job is .None && Director.killed() == 1
+    }
+}
+
+test "a film opens also when SponsorBlock does not answer" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        Director.fates([.Fails(.Said("ERROR: Preprocessing: Unable to communicate with SponsorBlock API: timed out"))])
+        begun(mut a, mut w)?
+        assert a.open && Director.started() == "yt-dlp "
+    }
+}
+
+test "stopping and starting puts a sign on the film for a moment" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App { open: true, has_preview: true }, Work { cache: "/w", settings: "/s/settings.json" })
+        a.act(.Open { seconds: 100.0, title: "Film", source: Source { width: 1280.0, height: 720.0, fps: 30.0, kbps: 3000.0 } })
+        assert !a.sign
+        update(mut a, .Do(.Toggle))
+        assert a.sign && a.state.playing
+        std.sys.Clock.sleep(std.time.millis(1))
+        turn(mut a, mut w)
+        std.sys.Clock.sleep(std.time.millis(600))
+        turn(mut a, mut w)
+        assert a.sign
+        std.sys.Clock.sleep(std.time.millis(150))
+        turn(mut a, mut w)
+        assert !a.sign
+    }
+}
+
+test "every tab keeps its film, and an export goes on behind another one" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        begun(mut a, mut w)?
+        update(mut a, .Do(.StartHere))
+        a.act(.Nudge(3.0))
+        update(mut a, .Do(.StartHere))
+        let start = a.state.start
+        update(mut a, .Do(.Toggle))
+        Director.fates([.Hangs])
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert start > 0.0 && a.state.busy()
+        // A file in a tab of its own, while ffmpeg works for the first.
+        update(mut a, .Tab(.New))
+        turns(mut a, mut w)
+        assert a.at == 1 && a.is_blank() && a.tabs[0].state.busy() && !a.tabs[0].state.playing
+        a.wants.push("not a link")
+        turns(mut a, mut w)
+        assert a.at == 1 && a.error.len() > 0
+        // Another export in it does not stop the first.
+        std.sys.Fs.make_dir_all("/w/1")?
+        std.sys.write_text("/w/1/clip.mp4", "clip")?
+        std.sys.write_text("/w/1/made.mp4", "made")?
+        update(mut a, .Paste)
+        turns(mut a, mut w)
+        assert a.at == 1 && a.open && a.state.start == 0.0 && Director.killed() == 0
+        update(mut a, .Tab(.Go(0)))
+        turns(mut a, mut w)
+        assert a.at == 0 && a.state.start == start && a.tabs[0].open
+        // Closing it stops its program and shows the next one, and with the last one the app ends.
+        a.tabs[0].work.job = .Some(Job { dir: "/w/1/job", tool: "ffmpeg", pid: 2 })
+        update(mut a, .Tab(.Shut(1)))
+        turns(mut a, mut w)
+        assert !a.done && Director.killed() == 1 && a.tabs.len() == 0 && a.open && !std.sys.Fs.exists("/w/1")?
+        update(mut a, .Tab(.Shut(0)))
+        turns(mut a, mut w)
+        assert a.done && a.open && a.tabs.len() == 0
+    }
+}
+
+test "an open film is not replaced: what is pasted goes to a new tab at the end" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        begun(mut a, mut w)?
+        update(mut a, .Paste)
+        update(mut a, .Tab(.New))
+        turns(mut a, mut w)
+        assert a.tabs.len() == 1 && a.at == 1 && a.open && a.tabs[0].open
+        for i in [0u64, 1, 0] {
+            update(mut a, .Tab(.Go(i)))
+            turns(mut a, mut w)
+            assert a.at == i && a.open && a.tabs.len() == 1
+        }
+        a.wants.push("https://x/one")
+        a.wants.push("https://x/two")
+        turns(mut a, mut w)
+        assert a.tabs.len() == 3 && a.at == 3 && a.url == "https://x/two" && a.tabs[2].url == "https://x/one" && a.tabs[2].open
+    }
+}
+
+test "subtitles are saved beside the film only when that is wanted, and are read once" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w" })
+        begun(mut a, mut w)?
+        a.media.words = [Words { from: "https://x/words" }]
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert a.saved && Director.words_saved() == "" && Director.started() == "yt-dlp ffmpeg "
+        update(mut a, .Prefer { pref: .Words, to: 1.0 })
+        Director.fates([.Hangs])
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert !a.saved && Director.started() == "yt-dlp ffmpeg ffmpeg "
+        // What ffmpeg leaves.
+        std.sys.write_text("/w/0/words0", "1\n00:00:00,500 --> 00:00:02,000\nHello\n\n")?
+        update(mut a, .Do(.Cancel))
+        update(mut a, .Do(.Export { ask: false }))
+        turns(mut a, mut w)
+        assert a.saved && Director.words_saved() == "/w/0/clip.srt" && Director.started() == "yt-dlp ffmpeg ffmpeg "
+        assert std.sys.Fs.read_text("/w/0/clip.srt")? == "1\n00:00:00,500 --> 00:00:02,000\nHello\n\n"
+    }
+}
+
+test "a tab has the sign of the site its film is from" {
+    assert badge_of("https://www.twitch.tv/videos/1") == .Site("www.twitch.tv")
+    assert badge_of("https://youtu.be/x") == .YouTube
+    assert badge_of("/Users/me/film.mp4") == .Icon(.Film)
+}
+
+test "a film that is held goes fast and stands still again, and a short press starts it" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App { open: true, has_preview: true }, Work { cache: "/w", settings: "/s/settings.json" })
+        a.act(.Open { seconds: 100.0, title: "Film", source: Source { width: 1280.0, height: 720.0, fps: 30.0, kbps: 3000.0 } })
+        std.sys.Clock.sleep(std.time.millis(1))
+        update(mut a, .Press { space: false })
+        turn(mut a, mut w)
+        std.sys.Clock.sleep(std.time.millis(600))
+        turn(mut a, mut w)
+        assert a.fast()
+        update(mut a, .Lift { over: true })
+        assert !a.fast() && !a.state.playing && !a.sign
+        update(mut a, .Press { space: false })
+        update(mut a, .Lift { over: false })
+        assert !a.state.playing
+        // The key is up again by the next turn.
+        update(mut a, .Press { space: true })
+        turn(mut a, mut w)
+        assert a.press is .None && a.sign
+    }
+}

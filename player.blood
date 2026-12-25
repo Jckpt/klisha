@@ -1,0 +1,223 @@
+/// What the Mac itself does for the app: plays the film over the window's dark rectangle, and saves files.
+namespace klisha
+
+/// Plays the film. `Player.Live` is libmpv.
+pub service Player {
+    /// Goes to the film of another tab. The one before stops and waits as it is.
+    fn tab(id: u64)
+    /// Lets go of the film of a tab.
+    fn forget(id: u64)
+    /// Loads a film. The one before shows until this one can. `false` when it is there already.
+    fn open(film: Preview) -> bool
+    fn close()
+    fn seen() -> Seen
+    /// Why the film cannot be shown, in the words of mpv.
+    fn why() -> str
+    /// Puts the film where the screen wants it, at a volume from 0 to 1 and `speed` times as fast as it is, in a window that keeps its shape.
+    fn show(screen: Screen, volume: f64, speed: f64)
+    /// Puts a small picture `left` from the left side of the window and `foot` above its bottom, or takes it away.
+    fn peek(left: f64, foot: f64, tile: Option<Tile>)
+    fn play(on: bool)
+    fn seek(at: f64)
+}
+
+/// What the Mac does with files and the clipboard.
+pub service Desk {
+    /// Copies a file to Downloads, or where the person chooses, with its subtitles beside it if there are any. `false` when they changed their mind.
+    fn save(file: str, words: str, name: str, ask: bool) -> bool fails { Fault }
+    /// Shows the last saved file in the Finder.
+    fn reveal()
+    fn clipboard() -> str
+    /// Asks for a film on the disk. Empty when the person changed their mind.
+    fn choose() -> str
+    /// Files and links that were dropped on the window since the last look.
+    fn dropped() -> Vec<str>
+    /// Whether something that can be dropped is over the window.
+    fn dragged() -> bool
+    /// Where the middle button was pressed since the last look.
+    fn middle() -> Option<Spot>
+    /// Where the pointer is, which may be outside.
+    fn pointer() -> Spot
+    /// Whether the space bar is down.
+    fn space() -> bool
+    /// The sign of a site, `SIGN` wide and high in RGBA, or nothing while there is none. The first call has it fetched.
+    fn sign(site: str) -> Vec<u8>
+}
+
+pub const SIGN: u64 = 32
+
+/// A place from the top left of a window that is `wide`.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub x: f32, pub y: f32, pub wide: f32 }
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Hidden, Trim, Export, Full }
+
+@derive(Copy, Eq, Show)
+pub enum Film { Nothing, Loading, Ready, Broken }
+
+/// What the player is doing.
+@derive(Copy, Eq, Show)
+pub struct Seen {
+    pub film: Film = Film.Nothing
+    /// Whether the film is on its way to where it should be.
+    pub seeking: bool = false
+    /// Whether there is no picture to show yet.
+    pub waiting: bool = false
+    pub playing: bool = false
+    pub at: f64 = 0.0
+    /// 0 until the film is ready.
+    pub duration: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    /// Whether the film plays and the pointer has rested for a while.
+    pub alone: bool = false
+    /// Whether the window has the look of the full screen.
+    pub filled: bool = false
+}
+
+pub layer Player.Live: Player needs { Mac } {
+    fn tab(id: u64) { Mac.tab(id.to_i64()) }
+    fn forget(id: u64) { Mac.forget(id.to_i64()) }
+    fn open(film: Preview) -> bool { Mac.open(film.video, film.audio, film.headers) == 1 }
+    fn why() -> str {
+        let room: Vec<u8> = Vec.filled(4096, 0)
+        let n = Mac.why(mut room).to_u64()
+        std.text.from_utf8_lossy(room[0..n])
+    }
+    fn close() { Mac.close() }
+    fn seen() -> Seen {
+        let film: Film = match Mac.state() { 0 => .Nothing, 1 => .Loading, 2 => .Ready, _ => .Broken }
+        let filled = Mac.filled() == 1
+        if film != .Ready { return Seen { film, waiting: film == .Loading, filled } }
+        let seeking = Mac.seeking() == 1
+        Seen { film, seeking, waiting: seeking || Mac.waiting() == 1, playing: Mac.playing() == 1, at: Mac.time(), duration: Mac.duration(), width: Mac.width(), height: Mac.height(), alone: Mac.alone() == 1, filled }
+    }
+    fn show(screen: Screen, volume: f64, speed: f64) {
+        // Ears hear equal steps when the squares are even.
+        Mac.loud(volume * volume)
+        Mac.speed(speed)
+        Mac.place(match screen { .Hidden => 0, .Trim => 1, .Export => 2, .Full => 3 })
+    }
+    fn peek(left: f64, foot: f64, tile: Option<Tile>) {
+        let t = tile ?? Tile { width: 1.0, height: 1.0 }
+        let (w, h) = t.size()
+        Mac.peek(t.sheet, t.headers, t.col.to_i32(), t.row.to_i32(), t.cols.to_i32(), t.height / t.width, left, foot, w, h)
+    }
+    fn play(on: bool) { Mac.play(if on { 1 } else { 0 }) }
+    fn seek(at: f64) { Mac.seek(at) }
+}
+
+pub layer Desk.Live: Desk needs { Mac } {
+    fn save(file: str, words: str, name: str, ask: bool) -> bool fails { Fault } {
+        match Mac.save(file, words, name, if ask { 1 } else { 0 }) { 1 => true, 0 => false, _ => fail .Unsaved }
+    }
+    fn reveal() { Mac.reveal() }
+    fn clipboard() -> str {
+        let room: Vec<u8> = Vec.filled(4096, 0)
+        let n = Mac.paste(mut room).to_u64()
+        std.text.from_utf8_lossy(room[0..n])
+    }
+    fn choose() -> str {
+        let room: Vec<u8> = Vec.filled(4096, 0)
+        let n = Mac.choose(mut room).to_u64()
+        std.text.from_utf8_lossy(room[0..n])
+    }
+    fn dragged() -> bool { Mac.dragged() == 1 }
+    fn space() -> bool { Mac.space() == 1 }
+    fn sign(site: str) -> Vec<u8> {
+        let room: Vec<u8> = Vec.filled(SIGN * SIGN * 4, 0)
+        if Mac.sign(site, mut room) == 1 { room } else { [] }
+    }
+    fn middle() -> Option<Spot> { if Mac.middle() == 1 { .Some(Spot { x: Mac.middle_x().to_f32(), y: Mac.middle_y().to_f32(), wide: Mac.wide().to_f32() }) } else { .None } }
+    fn pointer() -> Spot { Spot { x: Mac.pointer_x().to_f32(), y: Mac.pointer_y().to_f32(), wide: Mac.wide().to_f32() } }
+    fn dropped() -> Vec<str> {
+        let room: Vec<u8> = Vec.filled(65536, 0)
+        let n = Mac.dropped(mut room).to_u64()
+        if n == 0 { [] } else { std.text.from_utf8_lossy(room[0..n]).split("\n") }
+    }
+}
+
+pub extern service Mac {
+    @target(os = "macos")
+    fn open(video: [u8], audio: [u8], headers: [u8]) -> i32 = "klisha_open"
+    @target(os = "macos")
+    fn tab(id: i64) = "klisha_tab"
+    @target(os = "macos")
+    fn forget(id: i64) = "klisha_forget"
+    /// Copies what went wrong into `out` and returns its length.
+    @target(os = "macos")
+    fn why(mut out: [u8]) -> i64 = "klisha_why"
+    @target(os = "macos")
+    fn close() = "klisha_close"
+    @target(os = "macos")
+    fn space() -> i32 = "klisha_space"
+    @target(os = "macos")
+    fn sign(site: [u8], mut out: [u8]) -> i32 = "klisha_sign"
+    /// 0 hides the film, 1 is for the trimming screen, 2 for the export screen, 3 for the whole screen.
+    @target(os = "macos")
+    fn place(screen: i32) = "klisha_place"
+    /// 0 nothing open, 1 loading, 2 ready, 3 failed.
+    @target(os = "macos")
+    fn state() -> i32 = "klisha_state"
+    /// Whether the film is on its way to where it should be.
+    @target(os = "macos")
+    fn seeking() -> i32 = "klisha_seeking"
+    /// Whether the film should play but has nothing to play yet.
+    @target(os = "macos")
+    fn waiting() -> i32 = "klisha_waiting"
+    @target(os = "macos")
+    fn playing() -> i32 = "klisha_playing"
+    @target(os = "macos")
+    fn time() -> f64 = "klisha_time"
+    @target(os = "macos")
+    fn duration() -> f64 = "klisha_duration"
+    @target(os = "macos")
+    fn width() -> f64 = "klisha_width"
+    @target(os = "macos")
+    fn height() -> f64 = "klisha_height"
+    /// An empty `sheet` takes the picture away. `tall` is how high it is for its width.
+    @target(os = "macos")
+    fn peek(sheet: [u8], headers: [u8], col: i32, row: i32, cols: i32, tall: f64, left: f64, foot: f64, w: f64, h: f64) = "klisha_peek"
+    @target(os = "macos")
+    fn alone() -> i32 = "klisha_alone"
+    @target(os = "macos")
+    fn filled() -> i32 = "klisha_filled"
+    @target(os = "macos")
+    fn play(on: i32) = "klisha_play"
+    @target(os = "macos")
+    fn loud(volume: f64) = "klisha_loud"
+    @target(os = "macos")
+    fn speed(speed: f64) = "klisha_speed"
+    @target(os = "macos")
+    fn seek(at: f64) = "klisha_seek"
+    /// Copies the path of the chosen file into `out` and returns its length, or 0.
+    @target(os = "macos")
+    fn choose(mut out: [u8]) -> i64 = "klisha_choose"
+    @target(os = "macos")
+    fn dragged() -> i32 = "klisha_dragged"
+    @target(os = "macos")
+    fn middle() -> i32 = "klisha_middle"
+    @target(os = "macos")
+    fn middle_x() -> f64 = "klisha_middle_x"
+    @target(os = "macos")
+    fn middle_y() -> f64 = "klisha_middle_y"
+    @target(os = "macos")
+    fn pointer_x() -> f64 = "klisha_pointer_x"
+    @target(os = "macos")
+    fn pointer_y() -> f64 = "klisha_pointer_y"
+    @target(os = "macos")
+    fn wide() -> f64 = "klisha_wide"
+    /// Copies what was dropped into `out`, a line each, and returns its length. It is told once.
+    @target(os = "macos")
+    fn dropped(mut out: [u8]) -> i64 = "klisha_dropped"
+    /// Copies the clipboard's text into `out` and returns its length, or 0 when it has none or too much.
+    @target(os = "macos")
+    fn paste(mut out: [u8]) -> i64 = "klisha_paste"
+    /// Copies a file to Downloads, or where the person chooses, and `words` beside it under the same name. 1 is done, 0 is cancelled, 2 is failed.
+    @target(os = "macos")
+    fn save(file: [u8], words: [u8], name: [u8], ask: i32) -> i32 = "klisha_save"
+    /// Shows the last saved file in the Finder.
+    @target(os = "macos")
+    fn reveal() = "klisha_reveal"
+}

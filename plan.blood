@@ -1,0 +1,255 @@
+/// How to hit a file size with a hardware H.264 encoder.
+namespace klisha
+
+/// The first four can be chosen to encode with.
+@derive(Copy, Eq, Show)
+pub enum Codec {
+    Avc
+    Hevc
+    Vp9
+    Av1
+    Vp8
+}
+
+pub fn Codec.label(c: Codec) -> str { match c { .Avc => "H.264", .Hevc => "HEVC", .Vp9 => "VP9", .Av1 => "AV1", .Vp8 => "VP8" } }
+
+/// How much less the newer codecs need for the same picture.
+pub fn Codec.thrift(c: Codec) -> f64 { match c { .Av1 => 1.6, .Hevc | .Vp9 => 1.3, _ => 1.0 } }
+
+@derive(Copy, Eq, Show)
+pub struct Plan {
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub fps: f64 = 0.0
+    pub video_kbps: f64 = 0.0
+    pub audio_kbps: f64 = 0.0
+    pub seconds: f64 = 0.0
+    pub limit: f64 = 0.0
+    /// Takes the film's own data instead of encoding. The rest is for when that cannot be done.
+    pub copy: bool = false
+    pub codec: Codec = Codec.Avc
+    /// Which of the source's ready versions to copy, or `.None` for the film itself.
+    pub ready: Option<u64> = .None
+}
+
+/// The film as the page plays it. `fps` is 0 until the page has measured it.
+@derive(Eq, Show)
+pub struct Source {
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub fps: f64 = 0.0
+    pub audio: bool = true
+    /// What the film itself takes in the clip, as H.264 would need it. 0 until the film has been read.
+    pub kbps: f64 = 0.0
+    pub audio_kbps: f64 = 0.0
+    /// What the picture really takes, in the film's own codec.
+    pub own_kbps: f64 = 0.0
+    pub codec: Option<Codec> = .None
+    /// The same film as its site keeps it in smaller sizes.
+    pub ready: Vec<Ready> = []
+    /// The marked parts that show. Those to pass over come last, in order, none over another.
+    pub skips: Vec<Skip> = []
+    /// The parts its makers divided it into, in order.
+    pub chapters: Vec<Chapter> = []
+}
+
+@derive(Eq, Show)
+pub struct Chapter { pub start: f64, pub title: str }
+
+/// The name of the part at `t`.
+pub fn Source.chapter(s: Source, t: f64) -> str {
+    let name = ""
+    for c in s.chapters { if c.start <= t + 0.001 { name = c.title.clone() } }
+    name
+}
+
+/// What people mark in SponsorBlock.
+@derive(Copy, Eq, Show)
+pub enum Ad { Sponsor, Own, Reminder, Break }
+
+/// Each with its name there, its name for a person, and its color, as in the SponsorBlock extension.
+pub const ADS: [(Ad, str, str, u32); 4] = [
+    (Ad.Sponsor, "sponsor", "Sponsor", 0x00d400), (Ad.Own, "selfpromo", "Unpaid/Self Promotion", 0xffff00)
+    (Ad.Reminder, "interaction", "Interaction Reminder", 0xcc00ff), (Ad.Break, "intro", "Intermission", 0x00ffff)
+]
+
+pub fn Ad.place(ad: Ad) -> u64 {
+    for i in 0..ADS.len() { if ADS[i].0 == ad { return i } }
+    0
+}
+
+/// A marked part, and whether to pass over it.
+@derive(Copy, Eq, Show)
+pub struct Skip { pub start: f64, pub end: f64, pub ad: Ad, pub jump: bool = false }
+
+/// A version of the film that can be taken as it is. `fps` is 0 when it is not said, which means the film's own.
+@derive(Eq, Show)
+pub struct Ready {
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub fps: f64 = 0.0
+    pub kbps: f64 = 0.0
+    pub codec: Option<Codec> = .None
+}
+
+pub fn Ready.lines(r: Ready) -> f64 { std.num.min(r.width, r.height) }
+
+priv fn Ready.moves(r: Ready, src: Source, fps: f64) -> bool {
+    let own = std.num.min(src.fps, 60.0)
+    let want = if fps > 0.0 { fps } else { own }
+    let has = if r.fps > 0.0 { r.fps } else { own }
+    has - want < 1.0 && want - has < 1.0
+}
+
+/// The place of the version with so many lines and pictures a second. Any codec will do when `codec` is `.None`.
+pub fn Source.find_ready(src: Source, lines: f64, fps: f64, codec: Option<Codec>) -> Option<u64> {
+    for i in 0..src.ready.len() {
+        if src.ready[i].lines() == lines && src.ready[i].moves(src, fps) && (codec is .None || src.ready[i].codec == codec) { return .Some(i) }
+    }
+    .None
+}
+
+/// The best version that fits into `mb`, H.264 before the others, as every device plays it. None when it would
+/// leave most of that unused: encoding does better then.
+pub fn Source.ready_within(src: Source, mb: f64, seconds: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let most: f64 = 0.0
+    let plays: bool = false
+    for i in 0..src.ready.len() {
+        let size = (src.ready[i].kbps + src.audio_kbps) * seconds / 8000.0
+        if !src.ready[i].moves(src, 0.0) || size > mb * 0.95 || size < mb * 0.4 { continue }
+        let h264 = src.ready[i].codec is .Some(.Avc)
+        if (plays && !h264) || (plays == h264 && size <= most) { continue }
+        plays = h264
+        most = size
+        best = .Some(i)
+    }
+    best
+}
+
+/// The smallest version that has all that encoding `p` needs, or `.None` when only the film itself has.
+pub fn Source.enough_for(src: Source, p: Plan) -> Option<u64> {
+    let needs = p.video_kbps * p.codec.thrift() * 1.3
+    let best: Option<u64> = .None
+    let least: f64 = 0.0
+    for i in 0..src.ready.len() {
+        let r = src.ready[i].clone()
+        let fps = if r.fps > 0.0 { r.fps } else { std.num.min(src.fps, 60.0) }
+        if r.lines() < std.num.min(p.width, p.height) - 1.0 || fps < p.fps - 1.0 || r.kbps * (r.codec ?? Codec.Avc).thrift() < needs { continue }
+        if best is .None || r.kbps < least { best = .Some(i); least = r.kbps }
+    }
+    best
+}
+
+/// The plan that takes a ready version.
+pub fn Source.take_ready(src: Source, i: u64, seconds: f64) -> Plan {
+    let r = src.ready[i].clone()
+    let fps = if r.fps > 0.0 { r.fps } else { std.num.min(src.fps, 60.0) }
+    Plan { width: r.width, height: r.height, fps, video_kbps: r.kbps, audio_kbps: best_audio(src), seconds, copy: true, codec: r.codec ?? Codec.Avc, ready: .Some(i) }
+}
+
+priv fn even(x: f64) -> f64 { std.num.max(((x / 2.0) + 0.5).to_u64().to_f64() * 2.0, 2.0) }
+
+/// Sound never gets much more than the film's own has.
+priv fn best_audio(src: Source) -> f64 {
+    if !src.audio { return 0.0 }
+    if src.audio_kbps > 0.0 { for s in [48.0f64, 64.0, 96.0, 128.0] { if src.audio_kbps <= s * 1.05 { return s } } }
+    160.0
+}
+
+/// Megabytes are a million bytes. `.None` when even the smallest picture will not fit.
+pub fn make_plan(src: Source, mb: f64, seconds: f64) -> Option<Plan> {
+    if !(mb > 0.0) || !(seconds > 0.0) || !(src.width > 0.0) || !(src.height > 0.0) { return .None }
+    // With room for all of the film there is nothing to gain from a bigger file, nor from encoding it anew.
+    // Other codecs than H.264 are encoded still: a file made to fit is one to send, and must play anywhere.
+    if src.kbps > 0.0 {
+        if quality_plan(src, 0.0, 0.0, 1.0, seconds) is .Some(whole) {
+            if mb >= whole.megabytes() { whole.limit = mb * 1_000_000.0; whole.copy = src.codec is .Some(.Avc); return .Some(whole) }
+        }
+    }
+    let fps = if src.fps > 0.0 { std.num.min(src.fps, 60.0) } else { 30.0 }
+    // The file's index takes about 14 bytes for every picture and piece of sound.
+    let total = mb * 8000.0 * 0.97 / seconds - (fps + 47.0) * 0.11
+    let audio = if src.audio { 32.0 } else { 0.0 }
+    if src.audio {
+        let steps: [f64; 5] = [160.0, 128.0, 96.0, 64.0, 48.0]
+        for s in steps { if s <= total * 0.1 && s <= best_audio(src) { audio = s; break } }
+    }
+    let video = total - audio
+    if video < LEAST_VIDEO { return .None }
+    // More than this no longer shows, it only takes longer.
+    let short = std.num.min(src.width, src.height)
+    let lines = std.num.min(short, 240.0)
+    let sizes: [f64; 6] = [short, 1080.0, 720.0, 480.0, 360.0, 300.0]
+    for n in sizes {
+        if n > short || n > 1080.0 { continue }
+        let area = (n / 1080.0) * (n / 1080.0)
+        let own = (n / short) * (n / short) * src.kbps * 0.6
+        let need = 3500.0 * area * (0.5 + fps / 60.0)
+        if video >= (if own > 0.0 { std.num.min(own, need) } else { need }) { lines = n; break }
+    }
+    if lines <= 480.0 && fps > 31.0 { fps = 30.0 }
+    let k = lines / short
+    .Some(Plan { width: even(src.width * k), height: even(src.height * k), fps, video_kbps: std.num.min(video, 40_000.0), audio_kbps: audio, seconds, limit: mb * 1_000_000.0 })
+}
+
+/// A smaller picture needs more bits for each of its points, and fewer pictures more bits for each of them:
+/// the rate goes with the area to the power of 0.75 and with about the root of the frame rate.
+/// A plan by bit rate instead of size, so `limit` is 0. `lines` and `fps` of 0 keep the film's own, and `share` is the part of its bit rate to use.
+pub fn quality_plan(src: Source, lines: f64, fps: f64, share: f64, seconds: f64) -> Option<Plan> {
+    if !(seconds > 0.0) || !(src.width > 0.0) || !(src.height > 0.0) { return .None }
+    let own = if src.fps > 0.0 { std.num.min(src.fps, 60.0) } else { 60.0 }
+    let rate = if fps > 0.0 { std.num.min(fps, own) } else { own }
+    let short = std.num.min(src.width, src.height)
+    let n = std.num.min(if lines > 0.0 { lines } else { short }, std.num.min(short, 2160.0))
+    let k = n / short
+    let area = src.width * k * src.height * k / 2_073_600.0
+    let own_rate = if src.kbps > 0.0 { src.kbps * k * std.f64.sqrt(k) * std.f64.sqrt(rate / own) } else { 500.0 + 9500.0 * area * (0.5 + rate / 60.0) }
+    let video = std.num.min(std.num.max(own_rate * share, 100.0), 100_000.0)
+    .Some(Plan { width: even(src.width * k), height: even(src.height * k), fps: rate, video_kbps: video, audio_kbps: best_audio(src), seconds, limit: 0.0 })
+}
+
+/// The same picture in another codec. The newer ones need fewer bits for it.
+pub fn Plan.encoded_as(p: Plan, codec: Codec) -> Plan {
+    let out = p
+    out.codec = codec
+    out.video_kbps = std.num.max(p.video_kbps / codec.thrift(), std.num.min(p.video_kbps, 100.0))
+    out
+}
+
+pub fn near_lines(a: f64, b: f64) -> bool { a > b * 0.88 && a < b * 1.05 }
+
+/// The picture heights to choose from. The film's own is the last.
+pub fn line_choices(src: Source) -> Vec<f64> {
+    let short = std.num.min(std.num.min(src.width, src.height), 2160.0)
+    let out: Vec<f64> = []
+    for n in [240.0f64, 360.0, 480.0, 720.0, 1080.0, 1440.0] {
+        // "720p" of a wide film may be 690 lines. A version that is there goes before the round number.
+        let at = n
+        for i in 0..src.ready.len() { if near_lines(src.ready[i].lines(), n) { at = src.ready[i].lines() } }
+        if at < short { out.push(at) }
+    }
+    out.push(short)
+    out
+}
+
+/// About how big the file will be.
+pub fn Plan.megabytes(p: Plan) -> f64 { (p.video_kbps + p.audio_kbps) * p.seconds / 8000.0 }
+
+/// The bit rate for another try after `got` bytes missed the limit, or `.None` when `got` is good.
+pub fn Plan.retry(p: Plan, got: f64, tries: u64) -> Option<f64> {
+    if got <= 0.0 || tries >= 4 || p.limit <= 0.0 { return .None }
+    // Only the picture can change, so it takes the whole difference.
+    let spare = (p.limit * 0.975 - got) * 8.0 / 1000.0 / p.seconds
+    if got > p.limit { return .Some(std.num.max(p.video_kbps + spare, 20.0)) }
+    .None
+}
+
+/// The least bit rate for the picture. The Mac's encoder stops at about 60 to 75, whatever it is asked for.
+const LEAST_VIDEO: f64 = 100.0
+
+/// The smallest file `make_plan` has a plan for, in MB.
+pub fn least(src: Source, seconds: f64) -> f64 {
+    let fps = if src.fps > 0.0 { std.num.min(src.fps, 60.0) } else { 30.0 }
+    (LEAST_VIDEO + 0.5 + (if src.audio { 32.0 } else { 0.0 }) + (fps + 47.0) * 0.11) * seconds / (8000.0 * 0.97) + 0.004
+}
