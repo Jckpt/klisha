@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="film" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#5a5c5f"/><stop offset="1" stop-color="#111213"/></linearGradient>
-  </defs>
-  <rect x="5" y="11" width="118" height="106" rx="15" fill="url(#film)" stroke="#f4f5f6" stroke-width="5"/>
-  <g fill="#fff"><rect x="13.5" y="21" width="11" height="13" rx="2"/><rect x="13.5" y="45.33" width="11" height="13" rx="2"/><rect x="13.5" y="69.67" width="11" height="13" rx="2"/><rect x="13.5" y="94" width="11" height="13" rx="2"/><rect x="103.5" y="21" width="11" height="13" rx="2"/><rect x="103.5" y="45.33" width="11" height="13" rx="2"/><rect x="103.5" y="69.67" width="11" height="13" rx="2"/><rect x="103.5" y="94" width="11" height="13" rx="2"/></g>
-  <rect x="31" y="21" width="66" height="86" rx="3" fill="#0b0c0d"/>
-  <path d="M53 45.5v37L83 64Z" fill="#fff" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>
-</svg>

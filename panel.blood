@@ -1,0 +1,653 @@
+/// The trimming panel: its state, what each event does to it, and what it shows.
+namespace klisha
+
+/// The bit rates to choose from, as parts of the film's own.
+/// On the Mac's encoder they score about VMAF 97, 96, 93 and 86 on ordinary films.
+const SHARES: [f64; 4] = [1.0, 0.75, 0.5, 0.3]
+/// The shortest cut, in seconds.
+const SHORTEST: f64 = 0.1
+/// The least the timeline shows, in seconds: single pictures are then easy to tell apart.
+const CLOSEST: f64 = 1.0
+const MOST_MB: f64 = 50_000.0
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Original, Size, Custom }
+
+@derive(Copy, Eq, Show)
+pub enum Grip { Start, End, Head }
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Idle, Take, Encode }
+
+/// What the last export made, and how big it was.
+@derive(Copy, Eq, Show)
+pub struct Made { pub plan: Plan, pub bytes: f64 }
+
+@derive(Eq, Show)
+pub struct State {
+    pub name: str = ""
+    pub source: Source = Source {}
+    pub duration: f64 = 0.0
+    pub start: f64 = 0.0
+    pub end: f64 = 0.0
+    pub head: f64 = 0.0
+    pub playing: bool = false
+    /// The part of the film the timeline shows.
+    pub from: f64 = 0.0
+    pub to: f64 = 0.0
+    /// What the pointer is dragging.
+    pub grip: Option<Grip> = .None
+    /// Whether the film goes on playing once the playhead is let go.
+    pub resume: bool = false
+    /// Where the playhead was when a handle was grabbed, for the handle to snap to.
+    pub anchor: Option<f64> = .None
+    /// Whether the drag sits on something it snapped to.
+    pub snapped: bool = false
+    /// Whether the export screen is open.
+    pub exporting: bool = false
+    pub mode: Mode = Mode.Custom
+    /// The codec picked by hand for `.Custom`.
+    pub codec: Option<Codec> = .None
+    pub size: str = "10"
+    /// The custom export: picture lines and frame rate (0 is the film's own), and the part of the film's own bit rate.
+    pub lines: f64 = 0.0
+    pub fps: f64 = 0.0
+    pub share: f64 = 1.0
+    /// Whether an export leaves out the parts to pass over.
+    pub trim: bool = false
+    /// Whether this export asks where to save.
+    pub ask: bool = false
+    pub stage: Stage = Stage.Idle
+    pub done: f64 = 0.0
+    pub plan: Plan = Plan {}
+    pub tries: u64 = 0
+    pub made: Option<Made> = .None
+    pub error: str = ""
+    pub note: str = ""
+}
+
+/// What happened. Places on the timeline (`at`, `near`) go from 0 to 1.
+@derive(Eq, Show)
+pub enum Event {
+    Open { seconds: f64, title: str, source: Source }
+    Tick { at: f64, playing: bool }
+    Grab { at: f64, near: f64 }
+    Pull { at: f64, near: f64 }
+    Drop
+    Toggle
+    StartHere
+    EndHere
+    Nudge(f64)
+    Frame(f64)
+    /// `by` is how many times more to show, and `near` the pointer, if there is one.
+    Zoom { by: f64, near: Option<f64> }
+    Pan(f64)
+    Size(str)
+    Slide(f64)
+    Pick(Mode)
+    Lines(u64)
+    Fps(f64)
+    Encoder(Codec)
+    Share(f64)
+    Prepare
+    Back
+    /// The most lines and pictures a second to export, 0 for as in the film.
+    Defaults { lines: f64, fps: f64 }
+    /// The marked parts of the film, and whether an export leaves out those that are passed over.
+    Skips { list: Vec<Skip>, trim: bool }
+    Export { ask: bool }
+    Progress(f64)
+    /// The clip is on the disk.
+    Taken
+    Encoded(f64)
+    Failed(str)
+    Cancel
+}
+
+/// What the app has to do next.
+@derive(Eq, Show)
+pub enum Act {
+    Seek(f64)
+    Play
+    Pause
+    Take
+    Encode
+    Cancel
+    Save { name: str, ask: bool }
+}
+
+pub fn State.seconds(s: State) -> f64 { s.end - s.start }
+
+/// What an export leaves out, in seconds from the start of the clip.
+pub fn State.cuts(s: State) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if !s.trim { return out }
+    for k in s.source.skips {
+        if !k.jump { continue }
+        let (a, b) = (std.num.max(k.start, s.start), std.num.min(k.end, s.end))
+        if b - a > 0.05 { out.push((a - s.start, b - s.start)) }
+    }
+    out
+}
+
+/// How long the exported clip is.
+priv fn State.kept(s: State) -> f64 {
+    let left = s.seconds()
+    for (a, b) in s.cuts() { left -= b - a }
+    left
+}
+
+pub fn State.busy(s: State) -> bool { !(s.stage is .Idle) }
+
+/// Above these the lists do not offer the film's own.
+priv fn listed(src: Source) -> bool { std.num.min(src.width, src.height) <= 2160.0 && src.fps <= 61.0 }
+
+/// The codec `.Custom` makes: the one picked, or else the one that needs no encoding, or else H.264.
+pub fn State.used_codec(s: State) -> Codec {
+    if s.codec is .Some(c) { return c }
+    // Only what is left as it is needs no encoding.
+    if s.cuts().len() > 0 { return .Avc }
+    if s.share == 1.0 {
+        if s.lines == 0.0 && s.fps == 0.0 && listed(s.source) { if s.source.codec is .Some(c) { return c } }
+        if s.source.find_ready(s.lines, s.fps, .None) is .Some(i) { return s.source.ready[i].codec ?? Codec.Avc }
+    }
+    Codec.Avc
+}
+
+pub fn State.planned(s: State) -> Option<Plan> {
+    let seconds = s.kept()
+    let whole = s.cuts().len() == 0
+    if !whole && seconds < SHORTEST { return .None }
+    match s.mode {
+        .Original => {
+            let .Some(p) = quality_plan(s.source, 0.0, 0.0, 1.0, seconds) else { return .None }
+            .Some(Plan { copy: whole, ..p })
+        }
+        .Custom => {
+            let .Some(p) = quality_plan(s.source, s.lines, s.fps, s.share, seconds) else { return .None }
+            let codec = s.used_codec()
+            if whole && s.share == 1.0 && s.source.find_ready(s.lines, s.fps, .Some(codec)) is .Some(i) { return .Some(s.source.take_ready(i, seconds)) }
+            // With everything as in the film, encoding would only cost quality.
+            let own = s.source.codec is .Some(c) && c == codec
+            .Some(Plan { copy: whole && own && s.lines == 0.0 && s.fps == 0.0 && s.share == 1.0 && listed(s.source), ..p.encoded_as(codec) })
+        }
+        .Size => {
+            let .Some(mb) = s.wanted() else { return .None }
+            let .Some(p) = make_plan(s.source, mb, seconds) else { return .None }
+            // `mb` is never above the film's own size, but a copy may be, by what comes before its first key picture.
+            if p.copy { return .Some(Plan { copy: whole, limit: std.num.max(number(s.size) ?? mb, mb) * 1_000_000.0, ..p }) }
+            if !whole { return .Some(p) }
+            let .Some(i) = s.source.ready_within(mb, seconds) else { return .Some(p) }
+            .Some(Plan { limit: p.limit, ..s.source.take_ready(i, seconds) })
+        }
+    }
+}
+
+/// Which version of the film an export needs. Encoding a small picture does not take the biggest film.
+pub fn State.version(s: State) -> Option<u64> {
+    let .Some(p) = s.planned() else { return .None }
+    if p.copy { p.ready } else { s.source.enough_for(p) }
+}
+
+priv fn set_start(mut s: State, t: f64) { s.start = std.num.clamp(t, 0.0, std.num.max(s.end - SHORTEST, 0.0)) }
+
+priv fn set_end(mut s: State, t: f64) { s.end = std.num.clamp(t, std.num.min(s.start + SHORTEST, s.duration), s.duration) }
+
+priv fn go(mut s: State, mut acts: Vec<Act>, t: f64) {
+    s.head = std.num.clamp(t, 0.0, s.duration)
+    acts.push(.Seek(s.head))
+}
+
+priv fn play(mut s: State, mut acts: Vec<Act>) {
+    if !s.playing { acts.push(.Play) }
+    s.playing = true
+}
+
+priv fn pause(mut s: State, mut acts: Vec<Act>) {
+    if s.playing { acts.push(.Pause) }
+    s.playing = false
+}
+
+/// Shows `span` seconds from `from`, or as near to that as the film allows.
+priv fn look(mut s: State, from: f64, span: f64) {
+    let wide = std.num.clamp(span, std.num.min(CLOSEST, s.duration), s.duration)
+    s.from = std.num.clamp(from, 0.0, std.num.max(s.duration - wide, 0.0))
+    s.to = s.from + wide
+}
+
+/// Turns the page when the playhead has just left the timeline.
+priv fn follow(mut s: State, before: f64) {
+    let span = s.to - s.from
+    if before < s.from || before > s.to || (s.head >= s.from && s.head <= s.to) { return }
+    look(mut s, s.head - span * (if s.head > s.to { 0.1 } else { 0.9 }), span)
+}
+
+/// Takes and shows all of the film.
+priv fn fresh_cut(mut s: State) {
+    s.start = 0.0
+    s.end = s.duration
+    look(mut s, 0.0, s.duration)
+}
+
+priv fn State.rate(s: State) -> f64 { if s.source.fps > 0.0 { s.source.fps } else { 30.0 } }
+
+/// Whether the timeline is close enough for every picture to have its own mark.
+pub fn State.by_picture(s: State) -> bool { (s.to - s.from) * s.rate() <= 130.0 }
+
+/// Seconds between two big marks, at most nine of which fit.
+priv fn mark_gap(span: f64) -> f64 {
+    let gaps: [f64; 15] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0]
+    for g in gaps { if span / g <= 9.0 { return g } }
+    7200.0
+}
+
+/// Seconds between two marks, small ones included.
+priv fn State.mark(s: State) -> f64 { if s.by_picture() { 1.0 / s.rate() } else { mark_gap(s.to - s.from) / 5.0 } }
+
+/// The place a drag to `t` means: within `near` seconds of the cut's ends, the playhead or the film's
+/// ends it is that place, and after those a mark. When the marks are single pictures, there is nothing between them to choose.
+priv fn snap(mut s: State, t: f64, near: f64) -> f64 {
+    let places: Vec<f64> = [0.0, s.duration]
+    if s.grip is .Some(.Head) {
+        places.push(s.start)
+        places.push(s.end)
+    } else if s.anchor is .Some(a) { places.push(a) }
+    for c in s.source.chapters { places.push(c.start) }
+    let best = t
+    let least = near
+    s.snapped = false
+    for p in places {
+        let gap = std.f64.abs(p - t)
+        if gap <= least { least = gap; best = p; s.snapped = true }
+    }
+    if s.snapped { return best }
+    let mark = s.mark()
+    let there = std.f64.round(t / mark) * mark
+    if there > s.duration { return t }
+    if s.by_picture() { return there }
+    // Marks are many, so they pull less.
+    s.snapped = std.f64.abs(there - t) <= near * 0.6
+    if s.snapped { there } else { t }
+}
+
+/// The marks a drag snaps to: where each is, from 0 to 1, and whether it is a big one. Every fifth is, or a round part of a second's pictures.
+pub fn State.ticks(s: State) -> Vec<(f64, bool)> {
+    let out: Vec<(f64, bool)> = []
+    let span = s.to - s.from
+    if !(span > 0.0) { return out }
+    let mark = s.mark()
+    let every: u64 = 5
+    if s.by_picture() {
+        let rate = (s.rate() + 0.5).to_u64()
+        every = rate
+        for n in [1u64, 2, 3, 5, 6, 10, 12, 15, 20, 30] { if rate % n == 0 && span / (n.to_f64() * mark) <= 9.0 { every = n; break } }
+    }
+    let i = (s.from / mark + 0.999).to_u64()
+    while i.to_f64() * mark <= s.to && out.len() < 400 {
+        out.push(((i.to_f64() * mark - s.from) / span, i % every == 0))
+        i += 1
+    }
+    out
+}
+
+/// Ends an export.
+priv fn stop(mut s: State, error: str) {
+    s.stage = .Idle
+    s.done = 0.0
+    s.error = error.clone()
+}
+
+priv fn encode(mut s: State, mut acts: Vec<Act>, p: Plan) {
+    s.stage = .Encode
+    s.done = 0.0
+    s.plan = p
+    acts.push(.Encode)
+}
+
+pub fn step(mut s: State, move e: Event) -> Vec<Act> {
+    let acts: Vec<Act> = []
+    match e {
+        .Open { seconds, title, source } => {
+            s = State { name: title_name(title), source: source.clone(), duration: seconds, mode: s.mode, size: s.size.clone(), share: s.share }
+            fresh_cut(mut s)
+        }
+        .Tick { at, playing } => {
+            s.playing = playing
+            if s.grip is .Some(_) { return acts }
+            let before = s.head
+            s.head = at
+            // Playing into a part to pass over goes on after it. Whoever goes into one by hand gets to see it.
+            let after = s.head
+            for k in s.source.skips { if k.jump && before <= k.start && after >= k.start && after < k.end { after = k.end } }
+            if after > s.head && s.playing && !s.busy() { go(mut s, mut acts, if before < s.end - 0.03 { std.num.min(after, s.end) } else { after }) }
+            // Playing into the end of the cut stops there. Playing from there goes on.
+            if s.playing && before < s.end - 0.03 && s.head >= s.end - 0.03 && s.head < s.end + 1.0 && !s.busy() {
+                pause(mut s, mut acts)
+                go(mut s, mut acts, s.end)
+            }
+            follow(mut s, before)
+        }
+        .Progress(at) => { if s.busy() { s.done = std.num.clamp(at, s.done, 1.0) } }
+        .Cancel => { if s.busy() { acts.push(.Cancel); stop(mut s, "") } }
+        .Failed(why) => { if s.busy() { stop(mut s, if why.len() > 0 { why } else { "The video could not be encoded" }) } }
+        .Taken => {
+            if !(s.stage is .Take) { return acts }
+            if s.planned() is .Some(p) { encode(mut s, mut acts, p) } else { let why = s.problem(); stop(mut s, why) }
+        }
+        .Encoded(bytes) => { if s.stage is .Encode { encoded(mut s, mut acts, bytes) } }
+        // The cut and the choices stay put while an export runs.
+        _ => { if !s.busy() { s.note = ""; edit(mut s, mut acts, move e) } }
+    }
+    acts
+}
+
+priv fn encoded(mut s: State, mut acts: Vec<Act>, got: f64) {
+    let p = s.plan
+    let over = p.limit > 0.0 && got > p.limit
+    if p.copy && over {
+        // A copy begins at the key picture before the clip, which can be too much. The picture stays as
+        // big as what has been downloaded.
+        let room = std.num.min(p.video_kbps, p.limit * 0.0078 / p.seconds - p.audio_kbps)
+        encode(mut s, mut acts, Plan { copy: false, codec: Codec.Avc, video_kbps: std.num.max(room, 20.0), ..p })
+        return
+    }
+    if p.retry(got, s.tries) is .Some(kbps) {
+        s.tries += 1
+        encode(mut s, mut acts, Plan { video_kbps: kbps, ..p })
+        return
+    }
+    if got <= 0.0 { stop(mut s, "Encoding produced no file"); return }
+    stop(mut s, "")
+    let size = decimal(got / 1_000_000.0, 2)
+    s.made = if s.planned() is .Some(plan) { .Some(Made { plan, bytes: got }) } else { .None }
+    s.note = if over { "Could not get smaller than ${size} MB" } else { "" }
+    acts.push(.Save { name: file_name(s.name, s.start, s.end), ask: s.ask })
+}
+
+/// Events that change the cut or the choices.
+priv fn edit(mut s: State, mut acts: Vec<Act>, move e: Event) {
+    let span = s.to - s.from
+    let before = s.head
+    match e {
+        .Toggle => {
+            if s.playing { pause(mut s, mut acts); return }
+            // Always from where the playhead stands, inside the cut or not. Only the film's end starts over.
+            if s.head >= s.duration - 0.05 { go(mut s, mut acts, 0.0) }
+            play(mut s, mut acts)
+        }
+        .Grab { at: x, near: reach } => {
+            let at = s.from + x * span
+            let near = reach * span
+            let from_start = std.f64.abs(at - s.start)
+            let from_end = std.f64.abs(at - s.end)
+            let grip = if from_start <= near && (from_start < from_end || at < s.start) { Grip.Start } else if from_end <= near { Grip.End } else { Grip.Head }
+            s.grip = .Some(grip)
+            // A handle that starts out on the playhead has no use for it.
+            s.anchor = if grip != .Head && std.f64.abs(at - s.head) > near { .Some(s.head) } else { .None }
+            s.resume = s.resume || (s.playing && grip == .Head)
+            pause(mut s, mut acts)
+            if grip == .Head { let to = snap(mut s, at, near); go(mut s, mut acts, to) }
+        }
+        .Pull { at: x, near } => {
+            // Held against an edge, the timeline moves along.
+            let inside = x > 0.0 && x < 1.0
+            if !inside { look(mut s, s.from + span * (if x >= 1.0 { 0.03 } else { -0.03 }), span) }
+            let at = s.from + x * span
+            let to = if inside { snap(mut s, at, near * span) } else { s.snapped = false; at }
+            match s.grip {
+                .Some(.Start) => { set_start(mut s, to); go(mut s, mut acts, s.start) }
+                .Some(.End) => { set_end(mut s, to); go(mut s, mut acts, s.end) }
+                .Some(.Head) => go(mut s, mut acts, to)
+                .None => ()
+            }
+        }
+        .Drop => {
+            if s.resume && s.head < s.duration - 0.05 { play(mut s, mut acts) }
+            s.grip = .None
+            s.snapped = false
+            s.resume = false
+        }
+        // Past the other end, the cut moves there with its length.
+        .StartHere => {
+            let at = std.num.clamp(s.head, 0.0, std.num.max(s.duration - SHORTEST, 0.0))
+            if at > s.end - SHORTEST { set_end(mut s, at + s.seconds()) }
+            set_start(mut s, at)
+        }
+        .EndHere => {
+            let at = std.num.clamp(s.head, std.num.min(SHORTEST, s.duration), s.duration)
+            if at < s.start + SHORTEST { set_start(mut s, at - s.seconds()) }
+            set_end(mut s, at)
+        }
+        .Nudge(by) => { go(mut s, mut acts, s.head + by); follow(mut s, before) }
+        .Frame(by) => {
+            pause(mut s, mut acts)
+            go(mut s, mut acts, s.head + by / s.rate())
+            follow(mut s, before)
+        }
+        .Zoom { by, near } => {
+            // What is under the pointer stays there; the buttons keep the playhead still, or the middle when it is out of sight.
+            let here = (s.head - s.from) / span
+            let x = near ?? (if here >= 0.0 && here <= 1.0 { here } else { 0.5 })
+            let wide = std.num.clamp(span * by, std.num.min(CLOSEST, s.duration), s.duration)
+            look(mut s, s.from + x * (span - wide), wide)
+        }
+        .Pan(by) => look(mut s, s.from + by * span, span)
+        .Size(text) => s.size = text
+        .Slide(at) => { let mb = size_at(s.stops(), at); s.size = size_text(mb) }
+        .Pick(mode) => s.mode = mode
+        .Lines(n) => {
+            let all = line_choices(s.source)
+            s.lines = if n + 1 >= all.len() { 0.0 } else { all[n] }
+        }
+        .Defaults { lines, fps } => {
+            let all = line_choices(s.source)
+            s.lines = 0.0
+            // The best that is not above it, or the least there is. A cinema film of "1080p" has fewer lines, some have a few more.
+            if lines > 0.0 && all[all.len() - 1] > lines * 1.02 {
+                s.lines = all[0]
+                for n in all { if n <= lines * 1.02 { s.lines = n } }
+            }
+            s.fps = if s.source.fps > 0.0 && fps >= s.source.fps - 0.1 { 0.0 } else { fps }
+        }
+        .Skips { list, trim } => { s.source.skips = list; s.trim = trim }
+        .Fps(fps) => s.fps = fps
+        .Encoder(codec) => s.codec = .Some(codec)
+        .Share(of) => s.share = of
+        .Prepare => {
+            pause(mut s, mut acts)
+            s.exporting = true
+            s.error = ""
+        }
+        .Back => {
+            s.exporting = false
+            s.error = ""
+        }
+        .Export { ask } => {
+            if s.problem().len() > 0 { return }
+            let .Some(p) = s.planned() else { return }
+            pause(mut s, mut acts)
+            s.ask = ask
+            s.plan = p
+            s.tries = 1
+            s.error = ""
+            s.stage = .Take
+            s.done = 0.0
+            acts.push(.Take)
+        }
+        _ => ()
+    }
+}
+
+/// Rounded up to a number that reads well.
+priv fn round_up(mb: f64) -> f64 {
+    let unit = if mb < 1.0 { 100.0 } else { 10.0 }
+    std.num.max(std.f64.floor(mb * unit + 0.999) / unit, 0.01)
+}
+
+/// The film's own size in the clip, or 0 when it is not known. A bigger file would add nothing.
+priv fn State.most(s: State) -> f64 {
+    if s.source.kbps > 0.0 && quality_plan(s.source, 0.0, 0.0, 1.0, s.kept()) is .Some(p) { round_up(p.megabytes()) } else { 0.0 }
+}
+
+/// The size slider's marks, in MB, evenly spaced, from the smallest file possible to the film's own size.
+/// Only one when there is nothing to choose.
+pub fn State.stops(s: State) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let low = round_up(least(s.source, s.kept()))
+    let top = s.most()
+    if top <= 0.0 {
+        if low > 1.0 { out.push(low) } else { out.push(1.0) }
+        for n in [5.0f64, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0] { if n > low * 1.4 { out.push(n) } }
+        return out
+    }
+    if low >= top { out.push(top); return out }
+    out.push(low)
+    let between: Vec<f64> = []
+    for n in [0.05f64, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0] { if n >= low * 1.4 && n <= top * 0.8 { between.push(n) } }
+    let skip = if between.len() > 5 { between.len() - 5 } else { 0 }
+    for i in skip..between.len() { out.push(between[i]) }
+    out.push(top)
+    out
+}
+
+/// The size asked for, within what is possible. `.None` when the field holds no number.
+priv fn State.wanted(s: State) -> Option<f64> {
+    let .Some(mb) = number(s.size) else { return .None }
+    let low = round_up(least(s.source, s.kept()))
+    let top = s.most()
+    .Some(if top > 0.0 { std.num.clamp(mb, std.num.min(low, top), top) } else { std.num.max(mb, low) })
+}
+
+/// The slider's size at `x` from 0 to 1, rounded to a number a person would pick.
+priv fn size_at(stops: Vec<f64>, x: f64) -> f64 {
+    let last = stops.len() - 1
+    if last == 0 || x >= 0.9999 { return stops[last] }
+    let place = std.num.max(x, 0.0) * last.to_f64()
+    let n = place.to_u64()
+    let mb = stops[n] + (place - n.to_f64()) * (stops[n + 1] - stops[n])
+    let unit = if mb < 1.0 { 0.01 } else if mb < 10.0 { 0.5 } else if mb < 50.0 { 1.0 } else if mb < 100.0 { 5.0 } else { 10.0 }
+    std.num.min(std.f64.round(mb / unit) * unit, stops[last])
+}
+
+/// Where the size stands on the slider, from 0 to 1.
+pub fn State.size_place(s: State) -> f64 {
+    let stops = s.stops()
+    let mb = s.wanted() ?? 0.0
+    let last = stops.len() - 1
+    for i in 0..last {
+        if mb <= stops[i + 1] { return std.num.max((i.to_f64() + (mb - stops[i]) / (stops[i + 1] - stops[i])) / last.to_f64(), 0.0) }
+    }
+    1.0
+}
+
+pub fn size_text(mb: f64) -> str { decimal(mb, if mb < 1.0 { 2 } else if mb < 100.0 { 1 } else { 0 }) }
+
+/// As typed, unless that is out of reach. What was typed is kept, for a longer clip has room for it.
+pub fn State.shown_size(s: State) -> str {
+    let .Some(mb) = s.wanted() else { return s.size.clone() }
+    if number(s.size) is .Some(asked) && asked == mb { s.size.clone() } else { size_text(mb) }
+}
+
+/// Why an export cannot start, or "".
+pub fn State.problem(s: State) -> str {
+    if s.mode is .Size && number(s.size) is .None { return "Enter a size in MB" }
+    if s.cuts().len() > 0 && s.kept() < SHORTEST { return "Everything in this clip is cut out" }
+    let .Some(p) = s.planned() else { return "The video has not loaded yet" }
+    if p.megabytes() > MOST_MB { "This would be over 50 GB. Shorten the clip or lower the bitrate." } else { "" }
+}
+
+/// Megabytes, never over the limit, which an export keeps to, and whether that is sure: what is
+/// encoded often takes less than it may.
+priv fn State.guess(s: State, p: Plan) -> Option<(f64, bool)> {
+    if s.made is .Some(m) && m.plan == p { return .Some((m.bytes / 1_000_000.0, true)) }
+    let mb = p.megabytes()
+    if p.copy && p.ready is .None {
+        if s.source.own_kbps <= 0.0 { return .None }
+        mb = (s.source.own_kbps + s.source.audio_kbps) * p.seconds / 8000.0
+    }
+    if p.limit > 0.0 { mb = std.num.min(mb, p.limit / 1_000_000.0) }
+    .Some((mb, p.copy))
+}
+
+priv fn speed(kbps: f64) -> str { if kbps >= 1000.0 { "${decimal(kbps / 1000.0, 1)} Mbps" } else { "${decimal(kbps, 0)} kbps" } }
+
+/// What an export is doing, with how much of all of it is done, from 0 to 1.
+pub fn State.progress(s: State) -> (str, f64) {
+    let first = if s.plan.copy { 0.9 } else { 0.5 }
+    match s.stage {
+        .Idle => ("", 0.0)
+        .Take => ("Downloading", s.done * first)
+        .Encode => (if s.plan.copy { "Exporting" } else if s.tries > 1 { "Encoding (adjusting size)" } else { "Encoding" }, first + (1.0 - first) * s.done)
+    }
+}
+
+/// The film's own resolution, frame rate, codec and bit rate, each a dash until it is known. What is cut is encoded again.
+pub fn State.own(s: State) -> [str; 4] {
+    let again: Option<Plan> = if s.cuts().len() > 0 { s.planned() } else { .None }
+    let short = std.num.min(s.source.width, s.source.height)
+    [
+        if short > 0.0 { "${whole(short)}p" } else { "–" },
+        if s.source.fps > 0.0 { "${whole(s.source.fps)} fps" } else { "–" },
+        if again is .Some(p) { p.codec.label() } else if s.source.codec is .Some(c) { c.label() } else { "–" },
+        if again is .Some(p) { speed(p.video_kbps) } else if s.source.own_kbps > 0.0 { speed(s.source.own_kbps) } else { "–" },
+    ]
+}
+
+/// How big the file will be.
+pub fn State.bytes(s: State) -> str {
+    let .Some(p) = s.planned() else { return "–" }
+    let .Some((mb, sure)) = s.guess(p) else { return "–" }
+    "${if sure { "~" } else { "up to " }}${size_text(mb)} MB"
+}
+
+/// What will be in the file.
+pub fn State.facts(s: State) -> str {
+    let out = clock(s.kept())
+    let .Some(p) = s.planned() else { return out }
+    let itself = p.copy && p.ready is .None
+    let (w, h, fps) = if itself { (s.source.width, s.source.height, s.source.fps) } else { (p.width, p.height, if s.source.fps > 0.0 || s.fps > 0.0 { p.fps } else { 0.0 }) }
+    out.push(" · ${whole(w)}×${whole(h)}")
+    if fps > 0.0 { out.push(" · ${whole(fps)} fps") }
+    if s.mode is .Size && s.guess(p) is .Some((mb, sure)) { out.push(" · ${if sure { "" } else { "up to " }}${speed(mb * 8000.0 / s.kept())}") }
+    if s.cuts().len() > 0 { out.push(" · parts cut out") }
+    out
+}
+
+/// A row of the lists for `.Custom`: what it shows and what picking it means.
+@derive(Eq, Show)
+pub struct Choice { pub label: str, pub event: Event, pub on: bool }
+
+@derive(Copy, Eq, Show)
+pub enum Menu { Lines, Fps, Encoder, Share }
+
+pub fn State.choices(s: State, menu: Menu) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    match menu {
+        .Lines => {
+            let all = line_choices(s.source)
+            for back in 0..all.len() {
+                let i = all.len() - 1 - back
+                out.push(Choice { label: "${whole(all[i])}p", event: .Lines(i), on: all[i] == s.lines || (s.lines == 0.0 && back == 0) })
+            }
+        }
+        .Fps => {
+            let own = if s.source.fps > 0.0 { "${whole(std.num.min(s.source.fps, 60.0))} fps" } else { "Same as video" }
+            out.push(Choice { label: own, event: .Fps(0.0), on: s.fps == 0.0 })
+            for f in [60.0f64, 50.0, 30.0, 25.0, 24.0, 15.0] { if s.source.fps == 0.0 || f < s.source.fps { out.push(Choice { label: "${whole(f)} fps", event: .Fps(f), on: s.fps == f }) } }
+        }
+        .Encoder => {
+            let used = s.used_codec()
+            for c in [Codec.Avc, Codec.Hevc, Codec.Vp9, Codec.Av1, Codec.Vp8] { if c != .Vp8 || used == c { out.push(Choice { label: c.label(), event: .Encoder(c), on: used == c }) } }
+        }
+        .Share => {
+            for of in SHARES {
+                let .Some(p) = quality_plan(s.source, s.lines, s.fps, of, s.kept()) else { continue }
+                let name = if of > 0.9 { "" } else if of > 0.6 { "High" } else if of > 0.4 { "Medium" } else { "Low" }
+                let rate = if s.source.kbps > 0.0 { speed(p.encoded_as(s.used_codec()).video_kbps) } else { "" }
+                let label = if name == "" && rate == "" { "Same as video" } else if name == "" { rate } else if rate == "" { name } else { "${name} · ${rate}" }
+                out.push(Choice { label, event: .Share(of), on: of == s.share })
+            }
+        }
+    }
+    out
+}

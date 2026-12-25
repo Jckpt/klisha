@@ -1,0 +1,117 @@
+/// Programs that run in the background while the window stays live. Each writes to its own folder,
+/// and the window looks there for the result.
+namespace klisha
+
+/// Runs yt-dlp and ffmpeg. `Jobs.Live` starts real programs; tests provide a layer that plays them.
+pub service Jobs {
+    /// Starts `args` for `tool`, with what it writes in `dir`.
+    fn start(dir: str, tool: str, args: Vec<str>) -> Job fails { Fault }
+    /// How far the program is. A program that ended badly fails with the reason.
+    fn look(job: Job) -> Status fails { Fault }
+    /// What the program printed.
+    fn output(job: Job) -> Vec<u8> fails { Fault }
+    fn kill(job: Job)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// Running, with the seconds of the clip that are done.
+    Running(f64)
+    Done
+}
+
+@derive(Eq, Show)
+pub struct Job {
+    pub dir: str
+    pub tool: str
+    pub pid: u64
+}
+
+priv const LAUNCH: str = "d=$$1; shift; mkdir -p \"$$d\" || exit 1; rm -f \"$$d/code\" \"$$d/progress\"
+( \"$$@\" >\"$$d/out\" 2>\"$$d/err\" </dev/null; echo $$? >\"$$d/code.new\"; mv \"$$d/code.new\" \"$$d/code\" ) >/dev/null 2>&1 &
+echo $$!"
+
+/// An app opened from the Finder gets a bare PATH; yt-dlp also looks there for a JavaScript runtime.
+priv fn tool_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    "PATH=/opt/homebrew/bin:/usr/local/bin:${home}/.local/bin:${home}/.deno/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
+priv fn shell(script: str, rest: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for a in [tool_path(), "/bin/sh", "-c", script.clone(), "sh"] { cmd.args.push(a.clone()) }
+    for a in rest { cmd.args.push(a.clone()) }
+    cmd
+}
+
+pub layer Jobs.Live: Jobs needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    fn start(dir: str, tool: str, args: Vec<str>) -> Job fails { Fault } {
+        let rest: Vec<str> = [dir.clone()]
+        for a in args { rest.push(a.clone()) }
+        let out = std.sys.Process.run_status(shell(LAUNCH, rest)) catch { std.sys.IoError { .. } => fail .NotStarted(tool.clone()) }
+        let pid = std.num.parse_u64(out.stdout.trim()) catch { std.Malformed { .. } => fail .NotStarted(tool.clone()), std.Overflow { .. } => fail .NotStarted(tool.clone()) }
+        Job { dir: dir.clone(), tool: tool.clone(), pid }
+    }
+
+    fn look(job: Job) -> Status fails { Fault } {
+        let text = std.sys.Fs.read_text(std.path.join(job.dir, "code")) ?? ""
+        if text.len() == 0 { return .Running(last_time(read_lossy(std.path.join(job.dir, "progress")))) }
+        let code = std.num.parse_u64(text.trim()) ?? 1
+        if code == 0 { return .Done }
+        if code == 127 { fail .Missing(job.tool.clone()) }
+        let said = complaint(read_lossy(std.path.join(job.dir, "err")))
+        if said.len() > 0 { fail .Said(said) }
+        fail .Ended { tool: job.tool.clone(), code }
+    }
+
+    fn output(job: Job) -> Vec<u8> fails { Fault } {
+        std.sys.Fs.read(std.path.join(job.dir, "out")) catch { std.sys.IoError { .. } => fail .Garbled }
+    }
+
+    fn kill(job: Job) {
+        let _ = try std.sys.Process.run_status(shell("c=$$(pgrep -P \"$$1\"); kill \"$$1\" $$c 2>/dev/null", ["${job.pid}"]))
+    }
+}
+
+priv fn read_lossy(path: str) -> str needs { std.sys.Fs } {
+    std.text.from_utf8_lossy(std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "" })
+}
+
+/// Runs `command` once the clock has reached `at`, in Unix seconds.
+pub fn wait_args(at: f64, command: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["/bin/sh", "-c", "while [ \"$$(date +%s)\" -lt \"$$1\" ]; do sleep 0.5; done; shift; exec \"$$@\"", "sh", "${at.to_u64()}"]
+    for a in command { all.push(a.clone()) }
+    all
+}
+
+/// The last useful line the program complained with, as it is.
+pub fn complaint(text: str) -> str {
+    let best = ""
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.len() == 0 || t.starts_with("WARNING") { continue }
+        if best.starts_with("ERROR") && !t.starts_with("ERROR") { continue }
+        best = t
+    }
+    best
+}
+
+/// The words of `text` that fit in `most` bytes.
+pub fn brief(text: str, most: u64) -> str {
+    let short = ""
+    for word in text.split_whitespace() {
+        if short.len() + word.len() > most { short.push(" …"); break }
+        if short.len() > 0 { short.push(" ") }
+        short.push(word)
+    }
+    short
+}
+
+/// The time ffmpeg has reached, from the last `out_time_us=` in its progress.
+pub fn last_time(text: str) -> f64 {
+    let at = text.rfind("out_time_us=") catch { NotFound { .. } => return 0.0 }
+    let tail = text[at + 12..text.len()]
+    let digits = (tail.split_once("\n") catch { NotFound { .. } => return 0.0 }).before
+    let us = std.num.parse_f64(digits.trim()) catch { std.Malformed { .. } => return 0.0 }
+    us / 1_000_000.0
+}

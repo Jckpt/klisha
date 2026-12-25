@@ -3,35 +3,48 @@ name: Release
 on:
   push:
     branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    runs-on: macos-26
+    env:
+      BLOOD: 0.0.19
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run check
-      - run: npm run build
 
-      # The manifest's version plus the number of this run, such as 0.2.0.7, so that every release has its own.
-      - name: Set the version
+      # The installer checks what it downloads against the release's SHA-256.
+      - name: Install Blood
         run: |
-          VERSION="$(jq -r .version build/manifest.json).${{ github.run_number }}"
-          jq --arg version "$VERSION" '.version = $version' build/manifest.json > manifest.tmp
-          mv manifest.tmp build/manifest.json
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+
+      # The version in Info.plist plus the number of this run, such as 0.3.0.7, so that every release has its own.
+      - name: Build
+        run: |
+          VERSION="$(plutil -extract CFBundleShortVersionString raw mac/Info.plist).$GITHUB_RUN_NUMBER"
+          plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" mac/Info.plist
+          ./mac/build-app.sh
+          codesign --verify --strict Klisha.app
+          ditto -c -k --keepParent Klisha.app "klisha-$VERSION.zip"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - name: Pack
-        run: cd build && zip -r "../klisha-$VERSION.zip" .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Klisha
+          path: klisha-*.zip
 
       - name: Publish the release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "v$VERSION" "klisha-$VERSION.zip" --target "$GITHUB_SHA" --title "Klisha $VERSION" --generate-notes

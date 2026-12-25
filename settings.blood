@@ -1,0 +1,105 @@
+/// What the app does unless told otherwise. Kept between runs.
+namespace klisha
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Settings {
+    /// Lines and pictures a second of the preview. 0 a second is the most there is.
+    pub preview: f64 = 720.0
+    pub preview_fps: f64 = 0.0
+    /// The most lines and pictures a second of an export. 0 is as in the film.
+    pub lines: f64 = 1080.0
+    pub fps: f64 = 0.0
+    /// Whether an export leaves out the parts that are passed over.
+    pub trim: bool = false
+    /// Whether the player shows subtitles, and whether an export has them in a file of their own.
+    pub words: bool = false
+    pub save_words: bool = false
+    pub ads: Rules = Rules {}
+}
+
+/// What to do with each kind of marked part. At first as in the SponsorBlock extension.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Rules {
+    pub sponsor: f64 = 2.0
+    pub own: f64 = 0.0
+    pub reminder: f64 = 0.0
+    pub pause: f64 = 0.0
+}
+
+/// What can be done with a marked part, besides nothing.
+pub const SHOW: f64 = 1.0
+pub const JUMP: f64 = 2.0
+
+/// One of the settings in the popup.
+@derive(Copy, Eq, Show)
+pub enum Pref { Lines, Fps, Trim, Words, Of(Ad) }
+
+/// What of the settings is open: the menu, its list of qualities, of speeds or of subtitles, one of the two sides of the popup, or a list in that.
+@derive(Copy, Eq, Show)
+pub enum Page { Main, Quality, Speed, Words, Advanced, Ads, Of(Pref) }
+
+/// Whether it is in the popup and not in the menu.
+pub fn Page.in_popup(p: Page) -> bool { p is .Advanced | .Ads | .Of(_) }
+
+/// The side of the popup it is on.
+pub fn Pref.page(p: Pref) -> Page { if p is .Of(_) { .Ads } else { .Advanced } }
+
+/// What can be set on a side of the popup.
+pub fn Page.prefs(p: Page) -> Vec<Pref> {
+    let all: Vec<Pref> = []
+    if p is .Ads { for (ad, _, _, _) in ADS { all.push(.Of(ad)) } } else { for (q, _) in PREFS { all.push(q) } }
+    all
+}
+
+pub fn Pref.name(p: Pref) -> str {
+    if p is .Of(ad) { return ADS[ad.place()].2.clone() }
+    for (q, name) in PREFS { if q == p { return name.clone() } }
+    ""
+}
+
+pub const PREFS: [(Pref, str); 4] = [(Pref.Lines, "Export resolution"), (Pref.Fps, "Export frame rate"), (Pref.Trim, "Skipped parts"), (Pref.Words, "Subtitles file")]
+
+pub fn Rules.get(r: Rules, ad: Ad) -> f64 {
+    match ad { .Sponsor => r.sponsor, .Own => r.own, .Reminder => r.reminder, .Break => r.pause }
+}
+
+pub fn Rules.put(mut r: Rules, ad: Ad, to: f64) {
+    match ad { .Sponsor => r.sponsor = to, .Own => r.own = to, .Reminder => r.reminder = to, .Break => r.pause = to }
+}
+
+pub fn Settings.get(s: Settings, p: Pref) -> f64 { match p { .Lines => s.lines, .Fps => s.fps, .Trim => if s.trim { 1.0 } else { 0.0 }, .Words => if s.save_words { 1.0 } else { 0.0 }, .Of(ad) => s.ads.get(ad) } }
+
+pub fn Settings.put(mut s: Settings, p: Pref, to: f64) { match p { .Lines => s.lines = to, .Fps => s.fps = to, .Trim => s.trim = to > 0.0, .Words => s.save_words = to > 0.0, .Of(ad) => s.ads.put(ad, to) } }
+
+pub fn Pref.values(p: Pref) -> Vec<f64> {
+    match p {
+        .Lines => [0.0, 2160.0, 1440.0, 1080.0, 720.0, 480.0, 360.0]
+        .Fps => [0.0, 60.0, 50.0, 30.0, 25.0, 24.0]
+        .Trim | .Words => [0.0, 1.0]
+        .Of(_) => [0.0, SHOW, JUMP]
+    }
+}
+
+pub fn Pref.label(p: Pref, of: f64) -> str {
+    if p is .Of(_) { return if of == JUMP { "Auto skip" } else if of == SHOW { "Show on timeline" } else { "Disable" } }
+    if p is .Words { return if of > 0.0 { "On" } else { "Off" } }
+    if p is .Trim { return if of > 0.0 { "Cut out" } else { "Keep" } }
+    if of == 0.0 { "Same as video" } else if p is .Fps { "${whole(of)} fps" } else { "${whole(of)}p" }
+}
+
+/// What was kept in `file`, or the usual settings when there is nothing usable.
+pub fn Settings.load(file: str) -> Settings needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } => return Settings {}, std.Malformed { .. } => return Settings {} }
+    let s = std.json.decode<Settings>(text) catch { std.json.Bad { .. } => return Settings {} }
+    if s.preview <= 0.0 || s.preview_fps < 0.0 { return Settings {} }
+    for (p, _) in PREFS { if !p.values().contains(s.get(p)) { return Settings {} } }
+    for (ad, _, _, _) in ADS { if !Pref.Of(ad).values().contains(s.get(.Of(ad))) { return Settings {} } }
+    s
+}
+
+pub fn Settings.save(s: Settings, file: str) needs { std.sys.Fs } fails { Fault } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+        std.sys.write_text(file, std.json.encode(s))?
+    } catch { std.sys.IoError { .. } => fail .Unkept }
+}

@@ -1,0 +1,156 @@
+/// The icons of the browser extension: Lucide's, some with a dotted line or a number added.
+/// Drawn in Lucide's own square of 24 by 24.
+namespace klisha
+
+@derive(Copy, Eq, Show)
+pub enum Icon { Left, Right, Play, Pause, Sound, Muted, Trim, Close, Settings, Expand, Shrink, Plus, Film, Page, Words, NoWords }
+
+priv const PI: f32 = 3.1415927
+
+/// Where and how the lines of an icon go.
+@derive(Copy)
+priv struct Pen {
+    ink: ui.Color
+    size: f32
+}
+
+priv fn Pen.at(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * p.size, y * p.size) }
+
+priv fn Pen.stroke(p: Pen, caps: u32) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: 2.0 * p.size, ink: p.ink, caps } }
+
+/// A line through all of `at`.
+priv fn trace(mut c: ui.canvas.Ctx, p: Pen, at: [(f32, f32)]) {
+    for i in 1..at.len() {
+        let (ax, ay) = at[i - 1]
+        let (bx, by) = at[i]
+        c.line(p.at(ax, ay), p.at(bx, by), p.stroke(ui.CAP_ROUND))
+    }
+}
+
+/// A part of a circle, from one angle to the other. They grow clockwise from three o'clock.
+priv fn bow(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32, from: f32, to: f32) {
+    c.arc(p.at(x, y), r * p.size, from, to, p.stroke(ui.CAP_ROUND))
+}
+
+priv fn speaker(mut c: ui.canvas.Ctx, p: Pen) {
+    trace(mut c, p, [(11.0, 4.7), (10.7, 4.1), (10.2, 4.0), (9.8, 4.2), (6.41, 7.59), (5.95, 7.9), (5.42, 8.0), (3.0, 8.0), (2.3, 8.3), (2.0, 9.0), (2.0, 15.0), (2.3, 15.7), (3.0, 16.0), (5.42, 16.0), (5.95, 16.1), (6.41, 16.41), (9.8, 19.8), (10.2, 20.0), (10.7, 19.9), (11.0, 19.3), (11.0, 4.7)])
+    // Filled, with edges that lie under the line.
+    for (a, b, d) in [((3.0f32, 8.0f32), (6.0f32, 8.0f32), (6.0f32, 16.0f32)), ((3.0, 8.0), (6.0, 16.0), (3.0, 16.0)), ((6.0, 8.0), (10.7, 4.3), (10.7, 19.7)), ((6.0, 8.0), (10.7, 19.7), (6.0, 16.0))] {
+        c.tri_solid(p.at(a.0, a.1), p.at(b.0, b.1), p.at(d.0, d.1), p.ink, 0)
+    }
+    // Over the seams between the triangles.
+    trace(mut c, p, [(3.0, 8.0), (6.0, 16.0), (6.0, 8.0), (10.7, 19.7)])
+}
+
+/// Four corners, each bent at `bend` from the edges, with its ends at `end`.
+priv fn corners(mut c: ui.canvas.Ctx, p: Pen, bend: f32, end: f32) {
+    for (x, dx) in [(bend, end), (24.0 - bend, 24.0 - end)] {
+        for (y, dy) in [(bend, end), (24.0 - bend, 24.0 - end)] { trace(mut c, p, [(dx, y), (x, y), (x, dy)]) }
+    }
+}
+
+priv fn sketch(mut c: ui.canvas.Ctx, p: Pen, icon: Icon) {
+    match icon {
+        .Left => trace(mut c, p, [(15.0, 18.0), (9.0, 12.0), (15.0, 6.0)])
+        .Right => trace(mut c, p, [(9.0, 18.0), (15.0, 12.0), (9.0, 6.0)])
+        .Play => {
+            bow(mut c, p, 7.0, 5.0, 2.0, -PI, -1.0427)
+            bow(mut c, p, 19.0, 12.0, 2.0, -1.0427, 1.0427)
+            bow(mut c, p, 7.0, 19.0, 2.0, 1.0427, PI)
+            trace(mut c, p, [(5.0, 19.0), (5.0, 5.0)])
+            trace(mut c, p, [(8.0, 3.27), (20.0, 10.27)])
+            trace(mut c, p, [(20.0, 13.73), (8.0, 20.73)])
+            // Filled: a second line inside the first, and a triangle whose edges lie under it.
+            trace(mut c, p, [(6.4, 4.2), (20.0, 12.0), (6.4, 19.8), (6.4, 4.2)])
+            c.tri_solid(p.at(6.4, 4.2), p.at(20.0, 12.0), p.at(6.4, 19.8), p.ink, 0)
+        }
+        // Two solid bars with sharp corners.
+        .Pause => for x in [7.0f32, 17.0] { c.line(p.at(x, 4.0), p.at(x, 20.0), ui.canvas.StrokeStyle { width: 5.0 * p.size, ink: p.ink }) }
+        .Sound => {
+            speaker(mut c, p)
+            bow(mut c, p, 12.0, 12.0, 5.0, -0.6435, 0.6435)
+            bow(mut c, p, 13.0, 12.0, 9.0, -PI / 4.0, PI / 4.0)
+        }
+        .Muted => {
+            speaker(mut c, p)
+            trace(mut c, p, [(16.5, 14.5), (21.5, 9.5)])
+            trace(mut c, p, [(16.5, 9.5), (21.5, 14.5)])
+        }
+        // A piece of film with an arrow at each side of it.
+        .Trim => {
+            panel(mut c, p, 8.0, 4.0, 16.0, 20.0, 1.5)
+            for (base, tip) in [(1.5f32, 4.5f32), (22.5, 19.5)] {
+                trace(mut c, p, [(base, 9.5), (tip, 12.0), (base, 14.5), (base, 9.5)])
+                c.tri_solid(p.at(base, 9.5), p.at(tip, 12.0), p.at(base, 14.5), p.ink, 0)
+            }
+        }
+        .Close => { trace(mut c, p, [(18.0, 6.0), (6.0, 18.0)]); trace(mut c, p, [(6.0, 6.0), (18.0, 18.0)]) }
+        .Plus => { trace(mut c, p, [(5.0, 12.0), (19.0, 12.0)]); trace(mut c, p, [(12.0, 5.0), (12.0, 19.0)]) }
+        // A clipboard.
+        .Film => {
+            panel(mut c, p, 3.0, 3.0, 21.0, 21.0, 2.0)
+            for x in [7.0f32, 17.0] { trace(mut c, p, [(x, 3.0), (x, 21.0)]) }
+            trace(mut c, p, [(3.0, 12.0), (21.0, 12.0)])
+            for y in [7.5f32, 16.5] { trace(mut c, p, [(3.0, y), (7.0, y)]); trace(mut c, p, [(17.0, y), (21.0, y)]) }
+        }
+        // A globe.
+        .Page => {
+            bow(mut c, p, 12.0, 12.0, 10.0, 0.0, 2.0 * PI)
+            trace(mut c, p, [(2.0, 12.0), (22.0, 12.0)])
+            bow(mut c, p, 1.5, 12.0, 14.5, -0.7610, 0.7610)
+            bow(mut c, p, 22.5, 12.0, 14.5, PI - 0.7610, PI + 0.7610)
+        }
+        .Words => two_lines(mut c, Pen { ink: ui.Color.from_rgb(0x000000, 1.0), ..p })
+        .NoWords => { panel(mut c, p, 3.0, 5.0, 21.0, 19.0, 1.0); two_lines(mut c, p) }
+        .Expand => corners(mut c, p, 3.0, 8.0)
+        .Shrink => corners(mut c, p, 8.0, 3.0)
+        .Settings => {
+            // A broad ring, and six teeth that get narrower and end flat.
+            c.arc(p.at(12.0, 12.0), 5.4 * p.size, 0.0, 2.0 * PI, ui.canvas.StrokeStyle { width: 4.2 * p.size, ink: p.ink })
+            for i in 0..6 {
+                let turn = i.to_f32() * PI / 3.0 - PI / 2.0
+                let (x, y) = (std.f32.cos(turn), std.f32.sin(turn))
+                let spot = [(6.4f32, -2.1f32), (9.6, -1.3), (9.6, 1.3), (6.4, 2.1), (6.4, 0.0), (9.6, 0.0)]
+                let tooth: Vec<(f32, f32)> = []
+                for (out, side) in spot { tooth.push((12.0 + out * x - side * y, 12.0 + out * y + side * x)) }
+                trace(mut c, p, tooth)
+            }
+        }
+    }
+}
+
+/// Two lines of subtitles.
+priv fn two_lines(mut c: ui.canvas.Ctx, p: Pen) {
+    for (x, y, to) in [(6.6f32, 12.2f32, 8.3f32), (12.1, 12.2, 16.9), (6.6, 15.6, 11.9), (15.7, 15.6, 17.4)] { trace(mut c, p, [(x, y), (to, y)]) }
+}
+
+/// A box with round corners.
+priv fn panel(mut c: ui.canvas.Ctx, p: Pen, left: f32, top: f32, right: f32, bottom: f32, r: f32) {
+    trace(mut c, p, [(left + r, top), (right - r, top)])
+    bow(mut c, p, right - r, top + r, r, -PI / 2.0, 0.0)
+    trace(mut c, p, [(right, top + r), (right, bottom - r)])
+    bow(mut c, p, right - r, bottom - r, r, 0.0, PI / 2.0)
+    trace(mut c, p, [(right - r, bottom), (left + r, bottom)])
+    bow(mut c, p, left + r, bottom - r, r, PI / 2.0, PI)
+    trace(mut c, p, [(left, bottom - r), (left, top + r)])
+    bow(mut c, p, left + r, top + r, r, PI, PI * 1.5)
+}
+
+/// The sign of YouTube, 17 by 12.
+pub fn draw_youtube(mut v: ui.View<Msg>) {
+    v.stack("icon", ui.Box { w: .Fixed(17.0), h: .Fixed(12.0) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 17.0, 12.0), fill: ui.Color.from_rgb(0xff0033, 1.0), radius: 3.2 })
+        v.canvas_static("play", ui.Size { w: 17.0, h: 12.0 }) { mut c =>
+            c.tri_solid(ui.canvas.Pt.new(6.8, 3.4), ui.canvas.Pt.new(11.3, 6.0), ui.canvas.Pt.new(6.8, 8.6), ui.Color.from_rgb(0xffffff, 1.0), 0)
+        }
+    }
+}
+
+/// Draws `icon` in a square `side` points wide.
+pub fn draw_icon(mut v: ui.View<Msg>, icon: Icon, side: f32, ink: ui.Color) {
+    v.stack("icon", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        // Subtitles that show are a full box.
+        if icon is .Words { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(side / 12.0, side / 6.0, side * 5.0 / 6.0, side * 2.0 / 3.0), fill: ink, radius: side / 12.0 }) }
+        v.canvas_static("lines", ui.Size { w: side, h: side }) { mut c => sketch(mut c, Pen { ink, size: side / 24.0 }, icon) }
+    }
+}

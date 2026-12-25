@@ -1,0 +1,547 @@
+/// What yt-dlp says about a video, which of its streams to use, and what ffmpeg is told to do with them.
+namespace klisha
+
+/// One stream yt-dlp can hand out.
+@derive(Eq, Show)
+pub struct Stream {
+    pub id: str = ""
+    pub url: str = ""
+    /// HTTP headers as `Name: value` lines, each ending in CR LF.
+    pub headers: str = ""
+    pub ext: str = ""
+    pub vcodec: str = ""
+    pub acodec: str = ""
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub fps: f64 = 0.0
+    pub kbps: f64 = 0.0
+    pub channels: f64 = 0.0
+    /// The language of the sound, and how much yt-dlp prefers it: the film's own goes before dubbing.
+    pub language: str = ""
+    pub lang: f64 = 0.0
+    /// Bit rates of the picture and the sound alone, and the bytes of the file, each 0 when not said.
+    pub vbr: f64 = 0.0
+    pub abr: f64 = 0.0
+    pub bytes: f64 = 0.0
+    /// Unix time in seconds before which the site refuses the link.
+    pub ready_at: f64 = 0.0
+    pub hls: bool = false
+    pub hdr: bool = false
+    pub drc: bool = false
+    pub has_video: bool = false
+    pub has_audio: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Media {
+    pub title: str = ""
+    pub duration: f64 = 0.0
+    pub streams: Vec<Stream> = []
+    pub source: Source = Source {}
+    /// `picks[0]` is the film itself, `picks[i + 1]` is `source.ready[i]`.
+    pub picks: Vec<Pick> = []
+    pub board: Option<Board> = .None
+    /// What SponsorBlock marks, in order.
+    pub marks: Vec<Skip> = []
+    /// The subtitles there are, and which of them are taken unless others are chosen.
+    pub words: Vec<Words> = []
+    pub own: u64 = 0
+}
+
+/// Small pictures of the whole film, many to a sheet, which the site makes for its own timeline.
+@derive(Eq, Show)
+pub struct Board {
+    pub sheets: Vec<str> = []
+    pub headers: str = ""
+    pub cols: u64 = 1
+    pub rows: u64 = 1
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    /// Pictures a second, far fewer than one.
+    pub fps: f64 = 0.0
+}
+
+/// One small picture: its sheet, its place there, and its size.
+@derive(Eq, Show)
+pub struct Tile { pub sheet: str = "", pub headers: str = "", pub col: u64 = 0, pub row: u64 = 0, pub cols: u64 = 1, pub width: f64 = 0.0, pub height: f64 = 0.0 }
+
+/// The small picture of the film at `t` seconds.
+pub fn Media.tile(m: Media, t: f64) -> Option<Tile> {
+    let .Some(b) = m.board.clone() else { return .None }
+    let n = (std.num.max(t, 0.0) * b.fps).to_u64()
+    let each = b.cols * b.rows
+    if n / each >= b.sheets.len() { return .None }
+    let at = n % each
+    .Some(Tile { sheet: b.sheets[n / each].clone(), headers: b.headers.clone(), col: at % b.cols, row: at / b.cols, cols: b.cols, width: b.width, height: b.height })
+}
+
+/// How large it is on the screen.
+pub fn Tile.size(t: Tile) -> (f64, f64) {
+    let by = std.num.min(240.0 / t.width, 135.0 / t.height)
+    (std.f64.round(t.width * by), std.f64.round(t.height * by))
+}
+
+priv fn board_of(f: std.json.Value) -> Option<Board> {
+    if text_at(f, "format_note") != "storyboard" { return .None }
+    let b = Board { headers: headers_of(f), cols: num_at(f, "columns").to_u64(), rows: num_at(f, "rows").to_u64(), width: num_at(f, "width"), height: num_at(f, "height"), fps: num_at(f, "fps") }
+    if f.get_view("fragments") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(x) { b.sheets.push(text_at(x, "url")) } }
+    }
+    if b.cols == 0 || b.rows == 0 || b.width <= 0.0 || b.height <= 0.0 || b.fps <= 0.0 || b.sheets.len() == 0 { return .None }
+    .Some(b)
+}
+
+/// The streams to download, by their places. `sound` is `.None` when it is in the same file.
+@derive(Copy, Eq, Show)
+pub struct Pick { pub picture: u64, pub sound: Option<u64> }
+
+/// What the preview plays: one address, or a picture and its sound from two. Always of one quality, for a player
+/// that may choose begins with the worst after every jump, and takes the sound in the Mac's language.
+@derive(Eq, Show)
+pub struct Preview {
+    pub video: str = ""
+    pub audio: str = ""
+    pub headers: str = ""
+}
+
+/// What yt-dlp is asked to look for in SponsorBlock.
+pub fn ad_names() -> str {
+    let all: Vec<str> = []
+    for (_, name, _, _) in ADS { all.push(name.clone()) }
+    std.text.join(all, ",")
+}
+
+priv fn marks_of(root: std.json.Value) -> Vec<Skip> {
+    let all: Vec<Skip> = []
+    if root.get_view("sponsorblock_chapters") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(x) = list.at_view(i) else { continue }
+            for (ad, name, _, _) in ADS { if text_at(x, "category") == name { all.push(Skip { start: num_at(x, "start_time"), end: num_at(x, "end_time"), ad }) } }
+        }
+    }
+    all.sort_by { a, b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
+    all
+}
+
+/// The marked parts as the settings want them, see `Source.skips`.
+pub fn Media.skips(m: Media, wanted: Settings) -> Vec<Skip> {
+    let out: Vec<Skip> = []
+    for k in m.marks { if wanted.ads.get(k.ad) == SHOW { out.push(k) } }
+    let done: f64 = 0.0
+    for k in m.marks {
+        // What lies over the one before begins after it.
+        let start = std.num.max(k.start, done)
+        if wanted.ads.get(k.ad) != JUMP || k.end - start < 0.1 { continue }
+        out.push(Skip { start, jump: true, ..k })
+        done = k.end
+    }
+    out
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn num_at(v: std.json.Value, key: str) -> f64 {
+    if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 }
+}
+
+priv fn flag_at(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false }
+}
+
+/// yt-dlp writes cookies as `a=b; Domain=x; Path=/; c=d`; a request sends only the names and values.
+pub fn cookie_header(cookies: str) -> str {
+    let out = ""
+    for part in cookies.split("; ") {
+        let name = (part.split_once("=") catch { NotFound { .. } => continue }).before
+        // yt-dlp always writes attribute names this way.
+        let skip = false
+        for word in ["Domain", "Path", "Expires", "Version", "Max-Age", "SameSite"] { if name.trim() == word { skip = true } }
+        if skip { continue }
+        if out.len() > 0 { out.push("; ") }
+        out.push(part.trim())
+    }
+    out
+}
+
+priv fn headers_of(f: std.json.Value) -> str {
+    let out = ""
+    if f.get_view("http_headers") is .Some(h) {
+        let names: [str; 6] = ["User-Agent", "Referer", "Origin", "Accept", "Accept-Language", "Cookie"]
+        for name in names {
+            let value = text_at(h, name)
+            if value.len() > 0 && !value.contains("\n") { out.push("${name}: ${value}\r\n") }
+        }
+    }
+    let cookies = cookie_header(text_at(f, "cookies"))
+    if cookies.len() > 0 && !cookies.contains("\n") { out.push("Cookie: ${cookies}\r\n") }
+    out
+}
+
+priv fn stream_of(f: std.json.Value) -> Option<Stream> {
+    let url = text_at(f, "url")
+    let protocol = text_at(f, "protocol")
+    let hls = protocol.starts_with("m3u8")
+    if !(hls || protocol == "https" || protocol == "http") || !url.starts_with("http") || flag_at(f, "has_drm") { return .None }
+    let ext = text_at(f, "ext")
+    let vcodec = text_at(f, "vcodec")
+    let acodec = text_at(f, "acodec")
+    let sound_only = vcodec == "none" || text_at(f, "resolution") == "audio only" || ext == "m4a" || ext == "mp3"
+    if ext == "mhtml" || (sound_only && acodec == "none") { return .None }
+    let range = text_at(f, "dynamic_range")
+    let id = text_at(f, "format_id")
+    .Some(Stream {
+        drc: id.contains("-drc")
+        id, url, ext, vcodec, acodec, hls
+        language: text_at(f, "language")
+        headers: headers_of(f)
+        ready_at: num_at(f, "available_at")
+        vbr: num_at(f, "vbr"), abr: num_at(f, "abr"), bytes: num_at(f, "filesize")
+        width: num_at(f, "width"), height: num_at(f, "height"), fps: num_at(f, "fps")
+        kbps: num_at(f, "tbr"), channels: num_at(f, "audio_channels"), lang: num_at(f, "language_preference")
+        hdr: range.len() > 0 && range != "SDR"
+        has_video: !sound_only
+        has_audio: text_at(f, "acodec") != "none"
+    })
+}
+
+pub fn Media.parse(bytes: [u8]) -> Media fails { Fault } {
+    let root = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { .. } => fail .Garbled }
+    if flag_at(root, "is_live") { fail .Live }
+    let m = Media { title: text_at(root, "title"), duration: num_at(root, "duration") }
+    if root.get_view("formats") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(f) {
+                if stream_of(f) is .Some(s) { m.streams.push(move s) }
+                if board_of(f) is .Some(b) {
+                    let most = if m.board is .Some(old) { old.width } else { 0.0 }
+                    if b.width > most { m.board = .Some(b) }
+                }
+            }
+        }
+    } else if stream_of(root) is .Some(s) {
+        m.streams.push(move s)
+    }
+    if !m.streams.any({ s => s.has_video }) { if text_at(root, "_has_drm").len() > 0 || flag_at(root, "_has_drm") { fail .Protected } else { fail .NoVideo } }
+    m.choose()
+    m.marks = marks_of(root)
+    let (words, own) = words_of(root)
+    m.words = words
+    m.own = own
+    m.source.chapters = chapters_of(root)
+    m
+}
+
+priv fn said_num(v: std.json.Value, key: str) -> f64 { std.num.parse_f64(text_at(v, key)) ?? 0.0 }
+
+/// The name of a file without its folder.
+pub fn file_title(path: str) -> str { (path.rsplit_once("/") catch { NotFound { .. } => return path.clone() }).after.clone() }
+
+/// A film on the disk, from what ffprobe says about it.
+pub fn Media.of_file(bytes: [u8], path: str) -> Media fails { Fault } {
+    let root = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { .. } => fail .Said("ffprobe answered with something Klisha does not understand") }
+    let name = file_title(path)
+    let parts = name.rsplit_once(".") catch { NotFound { .. } => std.text.Pair { before: name.clone(), after: "" } }
+    let s = Stream { id: "file", url: path.clone(), ext: parts.after.lower() }
+    let m = Media { title: parts.before.clone() }
+    if root.get_view("format") is .Some(f) { m.duration = said_num(f, "duration"); s.kbps = said_num(f, "bit_rate") / 1000.0; s.bytes = said_num(f, "size") }
+    let tracks: u64 = 0
+    let ranks: Vec<u64> = []
+    if root.get_view("streams") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(x) = list.at_view(i) else { continue }
+            let kind = text_at(x, "codec_type")
+            if kind == "audio" && !s.has_audio {
+                s.has_audio = true
+                s.acodec = text_at(x, "codec_name")
+                s.abr = said_num(x, "bit_rate") / 1000.0
+                s.channels = num_at(x, "channels")
+            }
+            if kind == "subtitle" {
+                tracks += 1
+                let (code, title) = if x.get_view("tags") is .Some(t) { (text_at(t, "language"), text_at(t, "title")) } else { ("", "") }
+                let name = if title.len() > 0 { title } else if code.len() > 0 && code != "und" { code.clone() } else { "Track ${tracks}" }
+                if is_text(text_at(x, "codec_name")) {
+                    ranks.push(wish(code, "", false))
+                    m.words.push(Words { name, from: "${tracks}" })
+                    m.own = most_wanted(ranks)
+                }
+            }
+            // A cover is a picture too, but not the film.
+            let cover = if x.get_view("disposition") is .Some(d) { num_at(d, "attached_pic") == 1.0 } else { false }
+            if kind != "video" || cover || s.has_video { continue }
+            s.has_video = true
+            s.vcodec = text_at(x, "codec_name")
+            s.vbr = said_num(x, "bit_rate") / 1000.0
+            s.width = num_at(x, "width")
+            s.height = num_at(x, "height")
+            if turned(x) { std.mem.swap(mut s.width, mut s.height) }
+            let rate = text_at(x, "avg_frame_rate").split_once("/") catch { NotFound { .. } => std.text.Pair { before: "0", after: "1" } }
+            s.fps = (std.num.parse_f64(rate.before) ?? 0.0) / std.num.max(std.num.parse_f64(rate.after) ?? 1.0, 1.0)
+            let light = text_at(x, "color_transfer")
+            s.hdr = light == "smpte2084" || light == "arib-std-b67"
+        }
+    }
+    if !s.has_video { fail .Said("There is no video in ${name}") }
+    m.streams.push(move s)
+    m.choose()
+    m.source.chapters = chapters_of(root)
+    m
+}
+
+/// As yt-dlp or ffprobe says them. One alone divides nothing.
+priv fn chapters_of(root: std.json.Value) -> Vec<Chapter> {
+    let all: Vec<Chapter> = []
+    let .Some(list) = root.get_view("chapters") else { return all }
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { continue }
+        // ffprobe writes the time as text, and the title among the tags.
+        if x.get_view("tags") is .Some(t) { all.push(Chapter { start: said_num(x, "start_time"), title: text_at(t, "title") }) } else { all.push(Chapter { start: num_at(x, "start_time"), title: text_at(x, "title") }) }
+    }
+    if all.len() < 2 { [] } else { all }
+}
+
+/// Whether a phone was held upright: the film then lies on its side, with a note to turn it.
+priv fn turned(x: std.json.Value) -> bool {
+    let .Some(list) = x.get_view("side_data_list") else { return false }
+    for i in 0..list.len() { if list.at_view(i) is .Some(d) && std.f64.abs(num_at(d, "rotation")) == 90.0 { return true } }
+    false
+}
+
+/// The shorter side, so an upright 1080x1920 clip counts as 1080p. Unknown sizes count as 0.
+pub fn Stream.lines(s: Stream) -> f64 { if s.width > 0.0 && s.width < s.height { s.width } else { s.height } }
+
+pub fn Stream.codec(s: Stream) -> Option<Codec> {
+    let c = s.vcodec.clone()
+    if c.starts_with("avc") || c.starts_with("h264") { return .Some(Codec.Avc) }
+    if c.starts_with("hvc") || c.starts_with("hev") || c.starts_with("h265") { return .Some(Codec.Hevc) }
+    if c.starts_with("vp9") || c.starts_with("vp09") { return .Some(Codec.Vp9) }
+    if c.starts_with("av1") || c.starts_with("av01") { return .Some(Codec.Av1) }
+    if c.starts_with("vp8") || c.starts_with("vp08") { return .Some(Codec.Vp8) }
+    .None
+}
+
+/// H.264 plays everywhere, so it goes first.
+priv fn Stream.rank(s: Stream) -> f64 { match s.codec() { .Some(.Avc) => 0.0, .Some(.Hevc) => 1.0, .Some(.Vp9) => 2.0, .Some(.Av1) => 3.0, .Some(.Vp8) => 4.0, .None => 5.0 } }
+
+/// Whether the first list goes before the second: the first difference decides.
+priv fn before(a: [f64], b: [f64]) -> bool {
+    for i in 0..a.len() { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+priv fn on(x: bool) -> f64 { if x { 1.0 } else { 0.0 } }
+
+/// Files come faster than lists of small ones, and HDR needs a screen for it.
+priv fn Stream.worth(s: Stream) -> [f64; 6] { [s.lines(), -on(s.hdr), s.fps, -s.rank(), on(!s.hls), s.kbps] }
+
+/// The language of the film's makers, in stereo, as it was mixed, and in AAC, which plays everywhere.
+priv fn Stream.sound_worth(s: Stream) -> [f64; 6] {
+    [s.lang, -on(s.channels > 2.0), -on(s.drc), on(s.acodec.starts_with("mp4a")), on(!s.hls), if s.abr > 0.0 { s.abr } else { s.kbps }]
+}
+
+/// The best separate sound track.
+pub fn Media.sound(m: Media) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..m.streams.len() {
+        let s = m.streams[i].clone()
+        if s.has_video || !s.has_audio { continue }
+        if best is .Some(j) { if !before(s.sound_worth(), m.streams[j].sound_worth()) { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
+priv fn main_part(language: str) -> str { (language.split_once("-") catch { NotFound { .. } => return language.clone() }).before }
+
+/// Whether the sound inside this picture's file is dubbing, while the film's own sound is there apart.
+priv fn Media.dubbed(m: Media, s: Stream) -> bool {
+    let .Some(i) = m.sound() else { return false }
+    let own = m.streams[i].language.clone()
+    s.has_audio && s.language.len() > 0 && own.len() > 0 && main_part(s.language) != main_part(own)
+}
+
+/// What sound takes when nobody says.
+priv const USUAL_SOUND: f64 = 128.0
+
+priv fn Media.sound_kbps(m: Media, s: Stream) -> f64 {
+    let kbps = s.abr
+    if !s.has_audio {
+        let .Some(i) = m.sound() else { return 0.0 }
+        kbps = if m.streams[i].abr > 0.0 { m.streams[i].abr } else if m.streams[i].hls { 0.0 } else { m.streams[i].kbps }
+    }
+    std.f64.round(if kbps > 0.0 { kbps } else { USUAL_SOUND })
+}
+
+/// What the picture takes. What a list says of its rate is that of picture and sound together, also when the sound is apart.
+priv fn Media.picture_kbps(m: Media, s: Stream) -> f64 {
+    if s.vbr > 0.0 { return s.vbr }
+    let all = if s.kbps > 0.0 { s.kbps } else if m.duration > 0.0 { s.bytes * 0.008 / m.duration } else { 0.0 }
+    if all <= 0.0 { return 0.0 }
+    std.num.max(all - (if s.has_audio || s.hls { m.sound_kbps(s) } else { 0.0 }), 50.0)
+}
+
+/// Finds the best the site has, and its smaller sizes.
+priv fn Media.choose(mut m: Media) {
+    let order: Vec<u64> = []
+    for i in 0..m.streams.len() { if m.streams[i].has_video { order.push(i) } }
+    order.sort_by { a, b => if before(m.streams[a].worth(), m.streams[b].worth()) { .Less } else if before(m.streams[b].worth(), m.streams[a].worth()) { .Greater } else { .Equal } }
+    let sound = m.sound()
+    let own = m.streams[order[0]].clone()
+    let kbps = m.picture_kbps(own)
+    let thrift = if own.codec() is .Some(c) { c.thrift() } else { 1.0 }
+    let src = Source { width: own.width, height: own.height, fps: own.fps, audio: own.has_audio || sound is .Some(_), codec: own.codec(), own_kbps: kbps, kbps: kbps * thrift, audio_kbps: m.sound_kbps(own) }
+    let picks: Vec<Pick> = [Pick { picture: order[0], sound: if own.has_audio && !m.dubbed(own) { .None } else { sound } }]
+    // H.264 first, and of the same size and codec only the best.
+    for rank in 0..5 {
+        for i in order {
+            let s = m.streams[i].clone()
+            let rate = m.picture_kbps(s)
+            if s.rank() != rank.to_f64() || s.lines() <= 0.0 || s.lines() >= own.lines() || rate <= 0.0 { continue }
+            if src.ready.any({ r => r.lines() == s.lines() && std.f64.round(r.fps) == std.f64.round(s.fps) && r.codec == s.codec() }) { continue }
+            src.ready.push(Ready { width: s.width, height: s.height, fps: s.fps, kbps: rate, codec: s.codec() })
+            picks.push(Pick { picture: i, sound: if s.has_audio && !m.dubbed(s) { .None } else { sound } })
+        }
+    }
+    m.source = move src
+    m.picks = move picks
+}
+
+/// A quality the film can be shown in, and the place of its stream.
+@derive(Copy, Eq, Show)
+pub struct Look { pub lines: f64, pub fps: f64, pub stream: u64 }
+
+/// As on YouTube: 1080p60, but 1080p for the usual 30 pictures a second or fewer.
+pub fn Look.label(l: Look) -> str {
+    if l.lines == 0.0 { "Same as video" } else if l.fps <= 30.0 { "${whole(l.lines)}p" } else { "${whole(l.lines)}p${whole(l.fps)}" }
+}
+
+/// Every quality the film can be shown in, the best first. After a jump a playlist shows its picture several times
+/// sooner than a file from YouTube does, so with playlists there is nothing else.
+pub fn Media.looks(m: Media) -> Vec<Look> {
+    let lists = m.streams.any({ s => s.has_video && s.hls })
+    let looks: Vec<Look> = []
+    for i in 0..m.streams.len() {
+        let s = m.streams[i].clone()
+        if !s.has_video || s.hls != lists { continue }
+        let look = Look { lines: s.lines(), fps: std.f64.round(s.fps), stream: i }
+        let same: Option<u64> = .None
+        for n in 0..looks.len() { if looks[n].label() == look.label() { same = .Some(n) } }
+        if same is .Some(n) {
+            let j = looks[n].stream
+            if before([-on(s.hdr), look.fps, -s.rank()], [-on(m.streams[j].hdr), looks[n].fps, -m.streams[j].rank()]) { looks[n] = look }
+        } else { looks.push(look) }
+    }
+    looks.sort_by { a, b => if before([a.lines, a.fps], [b.lines, b.fps]) { .Less } else if before([b.lines, b.fps], [a.lines, a.fps]) { .Greater } else { .Equal } }
+    looks
+}
+
+/// The quality nearest to the one in the settings. Fewer lines are better than more, which take longer to load.
+pub fn Media.look(m: Media, wanted: Settings) -> Option<Look> {
+    let best: Option<Look> = .None
+    for l in m.looks() {
+        if best is .Some(b) { if !before(l.nearness(wanted), b.nearness(wanted)) { continue } }
+        best = .Some(l)
+    }
+    best
+}
+
+priv fn Look.nearness(l: Look, wanted: Settings) -> [f64; 3] {
+    let fits = l.lines <= wanted.preview * 1.02
+    [on(fits), if fits { l.lines } else { -l.lines }, if wanted.preview_fps > 0.0 { -std.f64.abs(l.fps - wanted.preview_fps) } else { l.fps }]
+}
+
+/// The best sound in a playlist of its own. yt-dlp names the better of two alike last.
+priv fn Media.listed_sound(m: Media) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..m.streams.len() {
+        let s = m.streams[i].clone()
+        if s.has_video || !s.has_audio || !s.hls { continue }
+        if best is .Some(j) { if before(m.streams[j].sound_worth(), s.sound_worth()) { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
+/// What the player opens for the quality in the settings: a playlist, a single file, or a silent picture next to its
+/// sound track.
+pub fn Media.preview(m: Media, wanted: Settings) -> Option<Preview> {
+    let .Some(look) = m.look(wanted) else { return .None }
+    let s = m.streams[look.stream].clone()
+    let sound: Option<u64> = if s.has_audio && !m.dubbed(s) { Option.None } else if s.hls { m.listed_sound() } else { m.sound() }
+    .Some(Preview { video: s.url, audio: if sound is .Some(j) { m.streams[j].url.clone() } else { "" }, headers: s.headers })
+}
+
+/// The arguments that copy just the wanted part of the streams to `out`, from the key picture before it.
+/// The file says where to begin showing it.
+pub fn Media.fetch_args(m: Media, version: Option<u64>, start: f64, seconds: f64, out: str) -> Vec<str> {
+    let pick = m.picks[if version is .Some(i) { i + 1 } else { 0 }]
+    let picture = m.streams[pick.picture].clone()
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    push_input(mut args, picture, start)
+    let acodec = picture.acodec.clone()
+    if pick.sound is .Some(i) {
+        push_input(mut args, m.streams[i], start)
+        acodec = m.streams[i].acodec.clone()
+    }
+    add(mut args, ["-t", secs(seconds), "-map", "0:v:0", "-map", if pick.sound is .Some(_) { "1:a:0" } else { "0:a:0?" }, "-dn", "-sn", "-map_metadata", "-1"])
+    // MP4 has no room for VP8 and Vorbis, nor for much else that a file on the disk can have.
+    let file = is_file(picture.url)
+    if picture.codec() is .Some(.Vp8) || (file && picture.codec() is .None) { add(mut args, ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "8M"]) } else { add(mut args, ["-c:v", "copy"]) }
+    if picture.codec() is .Some(.Hevc) { add(mut args, ["-tag:v", "hvc1"]) }
+    if acodec.contains("vorbis") || (file && !FITS.any({ x => acodec == x })) { add(mut args, ["-c:a", "aac", "-b:a", "160k"]) } else { add(mut args, ["-c:a", "copy"]) }
+    add(mut args, ["-strict", "-2", "-movflags", "+faststart", out.clone()])
+    args
+}
+
+/// Unix time from which the site gives out what `version` needs, or 0.
+pub fn Media.ready_at(m: Media, version: Option<u64>) -> f64 {
+    let pick = m.picks[if version is .Some(i) { i + 1 } else { 0 }]
+    let at = m.streams[pick.picture].ready_at
+    if pick.sound is .Some(i) { at = std.num.max(at, m.streams[i].ready_at) }
+    // A second to spare, since the site's clock and this one differ.
+    if at > 0.0 { at + 1.0 } else { 0.0 }
+}
+
+/// The sound that MP4 has room for, as ffprobe names it.
+priv const FITS: [str; 7] = ["aac", "mp3", "ac3", "eac3", "alac", "opus", "flac"]
+
+priv fn add(mut args: Vec<str>, more: [str]) { for a in more { args.push(a.clone()) } }
+
+priv fn push_input(mut args: Vec<str>, s: Stream, start: f64) {
+    if s.headers.len() > 0 { add(mut args, ["-headers", s.headers.clone()]) }
+    // YouTube slows one long request to a crawl, but not many short ones.
+    if !s.hls && !is_file(s.url) { add(mut args, ["-request_size", "4000000", "-multiple_requests", "1", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5"]) }
+    add(mut args, ["-ss", secs(start), "-i", s.url.clone()])
+}
+
+/// Encodes the clip as planned, without the parts in `cuts`. H.264 and HEVC go through the Mac's own encoders, for which `plan.blood` reckons its rates.
+pub fn encode_args(p: Plan, cuts: Vec<(f64, f64)>, input: str, out: str) -> Vec<str> {
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", input.clone()]
+    add(mut args, ["-t", secs(p.seconds), "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1"])
+    let (picture, sound) = ("", "")
+    if cuts.len() > 0 {
+        let (inside, before): (Vec<str>, Vec<str>) = ([], [])
+        for (from, to) in cuts {
+            let (a, b) = (secs(from), secs(to))
+            inside.push("between(t,${a},${b})")
+            before.push("clip(T,${a},${b})-${a}")
+        }
+        // What is left moves up by all that was cut before it.
+        let (drop, move_up) = (std.text.join(inside, "+"), std.text.join(before, "+"))
+        picture = "select='not(${drop})',setpts='PTS-(${move_up})/TB',"
+        sound = "aselect='not(${drop})',asetpts='PTS-(${move_up})/TB',aresample=async=1"
+    }
+    if sound.len() > 0 { add(mut args, ["-af", sound]) }
+    add(mut args, ["-vf", "${picture}fps=${decimal(p.fps, 3)},scale=${whole(p.width)}:${whole(p.height)}:flags=lanczos,setsar=1", "-pix_fmt", "yuv420p"])
+    match p.codec {
+        .Hevc => add(mut args, ["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-tag:v", "hvc1"])
+        .Vp9 => add(mut args, ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1"])
+        .Av1 => add(mut args, ["-c:v", "libsvtav1", "-preset", "9"])
+        _ => add(mut args, ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-profile:v", "high"])
+    }
+    add(mut args, ["-b:v", "${whole(p.video_kbps)}k", "-g", whole(p.fps * 4.0)])
+    add(mut args, ["-c:a", "aac", "-ac", "2", "-b:a", "${whole(if p.audio_kbps > 0.0 { p.audio_kbps } else { 128.0 })}k", "-movflags", "+faststart", out.clone()])
+    args
+}

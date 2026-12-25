@@ -1,0 +1,75 @@
+/// Which subtitles are taken, and what is left of them in a clip.
+namespace klisha
+
+priv fn chosen(rest: str) -> str {
+    let (all, own) = words_of(std.json.Value.parse("{${rest}}") ?? .Null)
+    if all.len() == 0 { "" } else { "${all[own].from} ${all[own].heard} of ${all.len()}" }
+}
+
+test "the subtitles are English, or else in the language of the film, written rather than heard, and never translated" {
+    let written = "\"subtitles\":{\"live_chat\":[{\"ext\":\"json\",\"url\":\"chat\"}],\"en\":[{\"ext\":\"vtt\",\"url\":\"en.vtt\"},{\"ext\":\"srt\",\"url\":\"en.srt\"}],\"pl-PL\":[{\"ext\":\"vtt\",\"url\":\"pl.vtt\"}]}"
+    let heard = "\"automatic_captions\":{\"de\":[{\"ext\":\"srt\",\"url\":\"de\"}],\"en-orig\":[{\"ext\":\"srt\",\"url\":\"dub\"}],\"pl-orig\":[{\"ext\":\"srt\",\"url\":\"heard\"}]}"
+    assert chosen("\"language\":\"pl\",${written},${heard}") == "en.srt false of 4"
+    assert chosen("\"language\":\"pl\",${heard}") == "dub true of 2"
+    let (none, only) = (written.replace("\"en\"", "\"fr\""), heard.replace("en-orig", "fr-orig"))
+    assert chosen("\"language\":\"pl\",${none},${only}") == "pl.vtt false of 4" && chosen("\"language\":\"pl\",${only}") == "heard true of 2"
+    assert chosen("\"language\":\"pl\",${none},${heard}") == "dub true of 4"
+    assert chosen("\"language\":\"fr\",${written},${heard}") == "en.srt false of 4"
+    assert chosen(heard) == "dub true of 2" && chosen("\"title\":\"x\"") == ""
+}
+
+priv const SAID: str = "1\n00:00:01,000 --> 00:00:03,000\nbefore\n\n2\n00:00:09,000 --> 00:00:12,500\n<i>first</i>\nline\n\n3\n00:00:15,000 --> 00:00:18,000\nad\n\n4\n01:00:19,000 --> 01:00:22,000\nfar\n\n5\n00:00:19,000 --> 00:00:40,000\nlast\n"
+
+test "the subtitles of a clip have its times, and those of what is cut out are gone" {
+    let all = Words {}.read(SAID)
+    assert clip_words(all, false, 10.0, 30.0, []) == "1\n00:00:00,000 --> 00:00:02,500\nfirst\nline\n\n2\n00:00:05,000 --> 00:00:08,000\nad\n\n3\n00:00:09,000 --> 00:00:20,000\nlast\n\n"
+    assert clip_words(all, false, 10.0, 30.0, [(4.0, 10.0)]) == "1\n00:00:00,000 --> 00:00:02,500\nfirst\nline\n\n2\n00:00:04,000 --> 00:00:14,000\nlast\n\n"
+    assert clip_words(all, false, 3.0, 8.0, []) == "" && clip_words([], false, 0.0, 9.0, []) == ""
+}
+
+test "what was heard comes word by word, moves up, and is a line at a time in a file" {
+    let text = "{\"events\":[{\"tStartMs\":0,\"dDurationMs\":9000,\"id\":1},{\"tStartMs\":0,\"dDurationMs\":4000,\"segs\":[{\"utf8\":\"one\"},{\"utf8\":\" two\",\"tOffsetMs\":500}]},{\"tStartMs\":1900,\"dDurationMs\":2100,\"aAppend\":1,\"segs\":[{\"utf8\":\"\\n\"}]},{\"tStartMs\":2000,\"dDurationMs\":4000,\"segs\":[{\"utf8\":\"three\"}]},{\"tStartMs\":4000,\"dDurationMs\":4000,\"segs\":[{\"utf8\":\"four\"}]}]}"
+    let all = Words { timed: true, heard: true }.read(text)
+    let looks: [(f64, str, f64); 6] = [(0.2, "one", 0.0), (0.6, "one two", 0.0), (2.0, "one two|three", 1.0), (3.0, "one two|three", 0.0), (4.1, "one two|three|four", 0.125), (5.0, "three|four", 0.0)]
+    for (t, rows, below) in looks {
+        let (said, left) = showing(all, t)
+        assert std.text.join(said, "|") == rows && std.f64.abs(left - below) < 0.001
+    }
+    let (none, _) = showing(all, 9.0)
+    assert none.len() == 0
+    assert clip_words(all, true, 0.0, 9.0, []) == "1\n00:00:00,000 --> 00:00:02,000\none two\n\n2\n00:00:02,000 --> 00:00:04,000\nthree\n\n3\n00:00:04,000 --> 00:00:08,000\nfour\n\n"
+}
+
+test "a long line is broken between words" {
+    assert std.text.join(wrap("one two three four", 9), "|") == "one two|three|four" && wrap("short", 9).len() == 1
+}
+
+test "the chapters come from the site and from a file, and handles stop at them" {
+    let m = Media.of_file(std.bytes.of_str("{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1920,\"height\":1080}],\"format\":{\"duration\":\"100\",\"bit_rate\":\"8200000\"},\"chapters\":[{\"start_time\":\"0.000000\",\"tags\":{\"title\":\"In\"}},{\"start_time\":\"33.700000\",\"tags\":{\"title\":\"Out\"}}]}"), "/a.mkv")?
+    assert m.source.chapter(10.0) == "In" && m.source.chapter(33.7) == "Out"
+    let s = State {}
+    let _ = step(mut s, .Open { seconds: 100.0, title: "Film", source: m.source })
+    let _ = step(mut s, .Grab { at: 0.0, near: 0.01 })
+    let _ = step(mut s, .Pull { at: 0.334, near: 0.01 })
+    assert s.start == 33.7 && s.snapped
+}
+
+test "a file has the subtitles that are text, by the number of their track" {
+    let m = Media.of_file(std.bytes.of_str("{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1920,\"height\":1080},{\"codec_type\":\"subtitle\",\"codec_name\":\"hdmv_pgs_subtitle\"},{\"codec_type\":\"subtitle\",\"codec_name\":\"subrip\"}],\"format\":{\"duration\":\"12.5\",\"bit_rate\":\"8200000\"}}"), "/films/a.mkv")?
+    assert m.words.len() == 1 && m.words[0].name == "Track 2"
+    assert std.text.join(m.words_args(m.words[0], "/o"), " ").ends_with("-i /films/a.mkv -map 0:s:1 -f srt /o")
+}
+
+test "a file with English subtitles among others shows those" {
+    let sub = "{\"codec_type\":\"subtitle\",\"codec_name\":\"subrip\",\"tags\":{\"language\":"
+    let m = Media.of_file(std.bytes.of_str("{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1920,\"height\":1080},${sub}\"pol\"}},${sub}\"eng\"}}],\"format\":{\"duration\":\"12.5\",\"bit_rate\":\"8200000\"}}"), "/films/a.mkv")?
+    assert m.words.len() == 2 && m.own == 1
+}
+
+test "settings from before the subtitles are kept" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/s.json", "{\"preview\":1080.0,\"preview_fps\":0.0,\"lines\":720.0,\"fps\":0.0,\"tools\":true,\"trim\":true,\"ads\":{\"sponsor\":2.0,\"own\":0.0,\"reminder\":0.0,\"pause\":0.0}}")?
+        let s = Settings.load("/s.json")
+        assert s.preview == 1080.0 && s.trim && !s.words && !s.save_words
+    }
+}
