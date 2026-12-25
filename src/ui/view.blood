@@ -1,4 +1,4 @@
-/// How the window looks. The film itself lies over it, see `layout` in `mac/player.m`.
+/// How the window looks. The film itself lies over it, see `layout` in `system/mac/player.m`.
 namespace klisha
 
 /// A corner is as round as what lies in it and the space between them. The window is 16: 8 around the film and 8 for its own.
