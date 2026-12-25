@@ -35,16 +35,16 @@ jobs:
           plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" mac/Info.plist
           ./mac/build-app.sh
           codesign --verify --strict Klisha.app
-          ditto -c -k --keepParent Klisha.app "klisha-$VERSION.zip"
+          ./mac/build-dmg.sh "klisha-$VERSION.dmg"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v7
         with:
           name: Klisha
-          path: klisha-*.zip
+          path: klisha-*.dmg
 
       - name: Publish the release
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$VERSION" "klisha-$VERSION.zip" --target "$GITHUB_SHA" --title "Klisha $VERSION" --generate-notes
+        run: gh release create "v$VERSION" "klisha-$VERSION.dmg" --target "$GITHUB_SHA" --title "Klisha $VERSION" --generate-notes

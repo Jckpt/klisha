@@ -2,3 +2,4 @@
 .build.*
 Klisha.app/
 .DS_Store
+*.dmg
