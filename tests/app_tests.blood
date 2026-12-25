@@ -346,3 +346,8 @@ test "more dots are lit where it is denser, and a tab fills from its left" {
     assert filled(0.0, 200.0, 44.0, 1.0) == 0.0 && filled(1.0, 200.0, 44.0, 199.0) == 1.0
     assert filled(0.5, 200.0, 44.0, 10.0) == 1.0 && filled(0.5, 200.0, 44.0, 190.0) == 0.0
 }
+
+test "a cookie goes back to its site without the quotes that yt-dlp puts round it" {
+    assert cookie_header("ttwid=1%7Cab; Domain=.tiktok.com; Path=/; Secure; Expires=1; tt_chain_token=\"ab+c/d==\"; Domain=.tiktok.com; Path=/") == "ttwid=1%7Cab; tt_chain_token=ab+c/d=="
+    assert cookie_header("a=\"x\\054y\\\"z\"; b=\"; c=\"\\777\"") == "a=x,y\"z; b=\"; c=777"
+}

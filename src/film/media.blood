@@ -162,9 +162,34 @@ pub fn cookie_header(cookies: str) -> str {
         for word in ["Domain", "Path", "Expires", "Version", "Max-Age", "SameSite"] { if name.trim() == word { skip = true } }
         if skip { continue }
         if out.len() > 0 { out.push("; ") }
-        out.push(part.trim())
+        out.push(plain_cookie(part.trim()))
     }
     out
+}
+
+/// yt-dlp puts a value with other signs than letters and digits in quotes, and writes some of them as `\054`. A site knows it
+/// only as it was.
+priv fn plain_cookie(pair: str) -> str {
+    let p = pair.split_once("=") catch { NotFound { .. } => return pair.clone() }
+    let b = std.bytes.of_str(p.after)
+    if b.len() < 2 || b[0] != '"' || b[b.len() - 1] != '"' { return pair.clone() }
+    let out = std.bytes.of_str("${p.before}=")
+    let i: u64 = 1
+    while i < b.len() - 1 {
+        if b[i] != '\\' || i + 2 >= b.len() { out.push(b[i]); i += 1; continue }
+        let code: Option<u8> = if i + 4 < b.len() { octal(b[i + 1..i + 4]) } else { .None }
+        if code is .Some(c) { out.push(c); i += 4 } else { out.push(b[i + 1]); i += 2 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn octal(digits: [u8]) -> Option<u8> {
+    let n: u64 = 0
+    for d in digits {
+        if d < '0' || d > '7' { return .None }
+        n = n * 8 + (d - '0').to_u64()
+    }
+    if n < 256 { .Some(n.to_u8()) } else { .None }
 }
 
 priv fn headers_of(f: std.json.Value) -> str {
