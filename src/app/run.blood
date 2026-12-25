@@ -62,6 +62,8 @@ priv fn trade(mut a: App, mut w: Work, mut t: Tab) {
     std.mem.swap(mut a.looking, mut t.looking)
     std.mem.swap(mut a.has_preview, mut t.has_preview)
     std.mem.swap(mut a.saved, mut t.saved)
+    std.mem.swap(mut a.file, mut t.file)
+    std.mem.swap(mut a.green, mut t.green)
     std.mem.swap(mut a.load, mut t.load)
     std.mem.swap(mut a.acts, mut t.acts)
     std.mem.swap(mut a.track, mut t.track)
@@ -82,16 +84,16 @@ priv fn play_film(a: App, w: Work) needs { Player } {
 }
 
 /// The tab at `i` is not there any more, but it is seen closing.
-priv fn App.leaves(mut a: App, i: u64, move face: (str, Badge, Doing)) {
+priv fn App.leaves(mut a: App, i: u64, id: u64, move face: (str, Badge, Doing)) {
     let k: u64 = 0
     for g in mut a.gone { if g.at <= i { k += 1 } else { g.at -= 1 } }
     a.shut += 1
-    let _ = try a.gone.insert(k, Gone { n: a.shut, at: i, face })
+    let _ = try a.gone.insert(k, Gone { n: a.shut, at: i, id, face })
 }
 
 priv fn move_tabs(mut a: App, mut w: Work, m: Move) needs { Jobs, Player, std.sys.Fs } {
     let all = a.tabs.len() + 1
-    if m is .Go(i) && i == a.at { a.saved = false; return }
+    if m is .Go(i) && i == a.at { a.green = false; return }
     if m is .Go(i) && i >= all { return }
     if m is .Shut(_) && all == 1 {
         if !a.out.busy() { a.done = true; return }
@@ -105,7 +107,7 @@ priv fn move_tabs(mut a: App, mut w: Work, m: Move) needs { Jobs, Player, std.sy
         let k = if i < a.at { i } else { i - 1 }
         let t = a.tabs.remove(k) catch { NotFound { .. } => return }
         if i < a.at { a.at -= 1 }
-        a.leaves(i, t.face())
+        a.leaves(i, t.work.tab, t.face())
         t.work.drop()
         return
     }
@@ -119,6 +121,7 @@ priv fn move_tabs(mut a: App, mut w: Work, m: Move) needs { Jobs, Player, std.sy
     a.held = false
     a.sign = false
     a.press = .None
+    a.tap = .None
     a.typing = false
     a.full = false
     a.trims = false
@@ -136,7 +139,7 @@ priv fn move_tabs(mut a: App, mut w: Work, m: Move) needs { Jobs, Player, std.sy
             trade(mut a, mut w, mut t)
             let _ = try a.tabs.insert(if a.at < i { a.at } else { a.at - 1 }, move t)
             a.at = i
-            a.saved = false
+            a.green = false
         }
         .Shut(_) => {
             let i = a.at
@@ -144,7 +147,7 @@ priv fn move_tabs(mut a: App, mut w: Work, m: Move) needs { Jobs, Player, std.sy
             if a.at == a.tabs.len() { a.at -= 1 }
             let t = a.tabs.remove(a.at) catch { NotFound { .. } => return }
             trade(mut a, mut w, mut t)
-            a.leaves(i, t.face())
+            a.leaves(i, t.work.tab, t.face())
             t.work.drop()
         }
     }
@@ -306,10 +309,11 @@ priv fn perform(mut a: App, mut w: Work, act: Act) needs { Jobs, Player, Desk, s
         .Encode => make(mut a, mut w)?
         .Save(name) => {
             a.saved = false
-            try { Desk.save(w.made, words_file(a, w)?, name)? } catch {
+            a.file = try { Desk.save(w.made, words_file(a, w)?, name)? } catch {
                 f => { a.out.reached = 1.0; a.out.error = f.say(); fail f }
             }
             a.saved = true
+            a.green = true
         }
     }
 }
@@ -332,6 +336,10 @@ priv fn settle(mut a: App, mut w: Work, fault: Fault) needs { Jobs, std.sys.Cloc
 
 /// Makes the film fast once it was held for half a second.
 priv fn hold(mut a: App) needs { Desk, std.sys.Clock } {
+    if a.tap is .Some(since) {
+        let now = std.sys.Clock.now()
+        if since == 0 { a.tap = .Some(now) } else if now - since > 200_000_000 { a.tap_once() }
+    }
     let .Some(p) = a.press else { return }
     if p.space && !Desk.space() { a.lift(true); return }
     let now = std.sys.Clock.now()
@@ -351,7 +359,10 @@ priv fn unsign(mut a: App) needs { std.sys.Clock } {
 }
 
 /// Copies what the player does into the panel.
-priv fn watch(mut a: App, wide: f32) needs { Player } {
+priv fn watch(mut a: App, hand: Spot) needs { Player, std.sys.Clock } {
+    let wide = hand.wide
+    a.wear(std.sys.Clock.now())
+    Player.coats(a.coats(hand), a.beat(wide))
     Player.dusk(a.id, if a.is_blank() { "" } else { a.glance.picture })
     Player.show(if !a.open { .Hidden } else if a.state.exporting && a.drawn { .Export } else if a.full { .Full } else { .Trim }, a.volume(), if a.fast() { 2.0 } else { a.speed })
     if a.peeking() is .Some(x) && a.media.tile(a.time_at(x)) is .Some(tile) {
@@ -410,6 +421,7 @@ priv fn look_ahead(mut a: App) needs { Desk } {
 pub fn turn(mut a: App, mut w: Work) needs { Jobs, Player, Desk, std.sys.Clock, std.sys.Fs } {
     if a.paste { a.paste = false; a.wants.push(Desk.clipboard()) }
     if a.browse { a.browse = false; let file = Desk.choose(); if file.len() > 0 { a.wants.push(file) } }
+    if a.reveal.len() > 0 { Desk.reveal(std.mem.take(mut a.reveal)) }
     a.dragged = Desk.dragged()
     for x in Desk.dropped() { a.wants.push(x.clone()) }
     if Desk.middle() is .Some(s) && a.tab_row(s.wide).at(s.x, s.y) is .Some(i) { a.moves.push(.Shut(i)) }
@@ -454,6 +466,6 @@ pub fn turn(mut a: App, mut w: Work) needs { Jobs, Player, Desk, std.sys.Clock, 
         let _ = try a.tabs.insert(k, move t)
     }
     unsign(mut a)
-    watch(mut a, hand.wide)
+    watch(mut a, hand)
     look_ahead(mut a)
 }

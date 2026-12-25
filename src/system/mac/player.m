@@ -1,4 +1,5 @@
 // The film in a view above the Blood window's own view. Everything runs on the main thread.
+#import "coat.h"
 #import "dusk.h"
 #import "film.h"
 #import <QuartzCore/QuartzCore.h>
@@ -20,6 +21,7 @@ static KlishaVideoView *g_view;
 static KlishaVideoView *g_small;       // the same film in the export popup
 static int g_screen;
 static double g_volume = 1, g_speed = 1;
+static KlishaCoats *g_coats;           // under the names of the tabs
 static KlishaDusk *g_dusk;             // lies on the big one until that shows
 // How much of a film that comes after nothing shows, from 0 to 1, and since when it does.
 static double g_dawn = 1, g_lit;
@@ -81,16 +83,52 @@ static void attach(void) {
         g_dusk = [[KlishaDusk alloc] initWithFrame:NSZeroRect];
         g_dusk.autoresizingMask = g_view.autoresizingMask;
         [w.contentView addSubview:g_dusk positioned:NSWindowAbove relativeTo:g_view];
+        g_coats = [[KlishaCoats alloc] initWithFrame:NSZeroRect];
+        [w.contentView addSubview:g_coats positioned:NSWindowAbove relativeTo:g_view];
         return;
     }
+}
+
+// What Blood draws above all else: the bar on the film, the tabs, the popups.
+static NSView *over_all(NSView *root) {
+    for (NSView *v in root.subviews) if ([v isKindOfClass:NSClassFromString(@"UiOverlayMetalView")]) return v;
+    return nil;
+}
+
+// When the window jumps to another size, the last picture of that would show in the old size and place until the next one is
+// drawn. So it stays unseen until then, but never for long. `anew`: the window has just jumped.
+static void hide_old(bool anew) {
+    static double since, right;
+    static __weak CALayer *hidden;
+    double now = CACurrentMediaTime();
+    float opacity = 0;
+    if (anew) {
+        since = now;
+        right = 0;
+        hidden.opacity = 1;
+        hidden = over_all(g_view.superview).layer;
+    } else {
+        if (!hidden) return;
+        NSView *over = over_all(g_view.superview);
+        NSSize want = [over convertSizeToBacking:over.bounds.size];
+        CGSize is = [hidden isKindOfClass:CAMetalLayer.class] ? ((CAMetalLayer *)hidden).drawableSize : CGSizeZero;
+        if (fabs(want.width - is.width) > 2 || fabs(want.height - is.height) > 2) right = 0;
+        else if (!right) right = now;
+        // The picture shows a moment after it is drawn.
+        if (!(right && now - right > 0.02) && now - since < 0.25) return;
+        opacity = 1;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    hidden.opacity = opacity;
+    [CATransaction commit];
+    if (opacity) hidden = nil;
 }
 
 // The popup is drawn in a view that Blood lays over all others while something is in it, so the small film goes into that.
 // Until then it waits behind the big one, for a film put in a new place takes a while to show its picture.
 static void layout_small(NSView *root, NSSize s) {
-    NSView *over = nil;
-    if (g_screen == 2)
-        for (NSView *v in root.subviews) if ([v isKindOfClass:NSClassFromString(@"UiOverlayMetalView")]) over = v;
+    NSView *over = g_screen == 2 ? over_all(root) : nil;
     g_small.hidden = g_view.hidden;
     if (!over) {
         if (g_small.superview != root) [root addSubview:g_small positioned:NSWindowBelow relativeTo:g_view];
@@ -414,8 +452,7 @@ CF_RETURNS_RETAINED static CGImageRef picture_in(NSString *name, NSString *heade
 void klisha_peek(const uint8_t *sheet, uint64_t sn, const uint8_t *h, uint64_t hn, int32_t col, int32_t row, int32_t cols, double tall, double left, double foot, double w, double high) {
     static KlishaVideoView *view;
     @autoreleasepool {
-        NSView *root = g_view.superview, *over = nil;
-        if (sn) for (NSView *v in root.subviews) if ([v isKindOfClass:NSClassFromString(@"UiOverlayMetalView")]) over = v;
+        NSView *root = g_view.superview, *over = sn ? over_all(root) : nil;
         if (!over) { [view removeFromSuperview]; return; }
         if (!view) {
             view = film_view();
@@ -505,8 +542,13 @@ void klisha_place(int32_t screen) {
         g_screen = screen;
         attach();
         bool filled = screen == 3;
-        if (g_view.window && filled != g_filled) fill(g_view.window, filled);
-        else if (!filled) fit();
+        if (g_view.window && filled != g_filled) {
+            hide_old(true);
+            fill(g_view.window, filled);
+        } else {
+            hide_old(false);
+            if (!filled) fit();
+        }
         if (screen == 3 && NSApp.isActive && klisha_alone()) [NSCursor setHiddenUntilMouseMoves:YES];
         layout();
     }
@@ -639,6 +681,21 @@ static NSData *asked(NSString *name) {
 }
 
 // The picture that comes out of the smoke, or none.
+// The coloured tabs, six numbers for each, as `Coat` has them.
+void klisha_coats(const double *p, uint64_t n, double beat) {
+    @autoreleasepool {
+        NSView *root = g_coats.superview;
+        if (!root) return;
+        NSSize s = root.bounds.size;
+        NSRect f = NSMakeRect(0, root.isFlipped ? 5 : s.height - 35, s.width, 30);
+        if (!NSEqualRects(f, g_coats.frame)) g_coats.frame = f;
+        Coat list[64];
+        int count = (int)MIN(n / 6, 64);
+        for (int i = 0; i < count; i++, p += 6) list[i] = (Coat){ (int64_t)p[0], p[1], p[2], (Kind)p[3], p[4], (uint32_t)p[5] };
+        [g_coats put:list count:count beat:beat];
+    }
+}
+
 void klisha_dusk(int64_t tab, const uint8_t *p, uint64_t n) {
     @autoreleasepool {
         NSString *name = text(p, n);
@@ -661,7 +718,7 @@ int64_t klisha_paste(uint8_t *out, uint64_t room) {
     }
 }
 
-int32_t klisha_save(const uint8_t *f, uint64_t fn, const uint8_t *w, uint64_t wn, const uint8_t *n, uint64_t nn) {
+int64_t klisha_save(const uint8_t *f, uint64_t fn, const uint8_t *w, uint64_t wn, const uint8_t *n, uint64_t nn, uint8_t *out, uint64_t room) {
     @autoreleasepool {
         NSFileManager *files = NSFileManager.defaultManager;
         NSURL *folder = [files URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
@@ -670,7 +727,17 @@ int32_t klisha_save(const uint8_t *f, uint64_t fn, const uint8_t *w, uint64_t wn
         NSURL *(^words)(void) = ^{ return [to.URLByDeletingPathExtension URLByAppendingPathExtension:@"srt"]; };
         for (int i = 2; [files fileExistsAtPath:to.path] || (wn && [files fileExistsAtPath:words().path]); i++) to = [folder URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ (%d).mp4", stem, i]];
         if (![files copyItemAtURL:[NSURL fileURLWithPath:text(f, fn)] toURL:to error:nil]) return 0;
-        return !wn || [[NSData dataWithContentsOfFile:text(w, wn)] writeToURL:words() atomically:YES];
+        if (wn && ![[NSData dataWithContentsOfFile:text(w, wn)] writeToURL:words() atomically:YES]) return 0;
+        return hand_over(to.path, out, room);
+    }
+}
+
+// Shows a file in the Finder, or the folder it was in when it is not there any more.
+void klisha_reveal(const uint8_t *p, uint64_t n) {
+    @autoreleasepool {
+        NSURL *file = [NSURL fileURLWithPath:text(p, n)];
+        if ([file checkResourceIsReachableAndReturnError:nil]) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ file ]];
+        else [NSWorkspace.sharedWorkspace openURL:file.URLByDeletingLastPathComponent];
     }
 }
 

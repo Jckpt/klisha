@@ -32,6 +32,8 @@ pub struct State {
     pub end: f64 = 0.0
     pub head: f64 = 0.0
     pub playing: bool = false
+    /// Where the film stopped by itself, for it can be a little shorter than its site says. 0 until then.
+    pub finish: f64 = 0.0
     /// The part of the film the timeline shows.
     pub from: f64 = 0.0
     pub to: f64 = 0.0
@@ -187,6 +189,9 @@ pub fn State.version(s: State) -> Option<u64> {
     if p.copy { p.ready } else { s.source.enough_for(p) }
 }
 
+/// Whether the playhead is at the film's end, from where it can only start over.
+pub fn State.at_end(s: State) -> bool { s.duration > 0.0 && s.head >= (if s.finish > 0.0 { std.num.min(s.finish, s.duration) } else { s.duration }) - 0.05 }
+
 priv fn set_start(mut s: State, t: f64) { s.start = std.num.clamp(t, 0.0, std.num.max(s.end - SHORTEST, 0.0)) }
 
 priv fn set_end(mut s: State, t: f64) { s.end = std.num.clamp(t, std.num.min(s.start + SHORTEST, s.duration), s.duration) }
@@ -310,6 +315,7 @@ pub fn step(mut s: State, move e: Event) -> Vec<Act> {
             fresh_cut(mut s)
         }
         .Tick { at, playing } => {
+            if s.playing && !playing && at > s.duration - 2.0 { s.finish = at }
             s.playing = playing
             if s.grip is .Some(_) { return acts }
             let before = s.head
@@ -369,7 +375,7 @@ priv fn edit(mut s: State, mut acts: Vec<Act>, move e: Event) {
         .Toggle => {
             if s.playing { pause(mut s, mut acts); return }
             // Always from where the playhead stands, inside the cut or not. Only the film's end starts over.
-            if s.head >= s.duration - 0.05 { go(mut s, mut acts, 0.0) }
+            if s.at_end() { go(mut s, mut acts, 0.0) }
             play(mut s, mut acts)
         }
         .Grab { at: x, near: reach } => {

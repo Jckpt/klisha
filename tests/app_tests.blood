@@ -335,19 +335,63 @@ test "a time that is looked for has hundredths" {
     assert stamp(0.09) == "00:00,09" && stamp(83.456) == "01:23,46" && stamp(3723.0) == "1:02:03,00"
 }
 
-test "more dots are lit where it is denser, and a tab fills from its left" {
-    let last: u64 = 0
-    for k in 0..=8 {
-        let n: u64 = 0
-        for i in 0..64 { if lit(i % 8, i / 8, k.to_f32() / 8.0) { n += 1 } }
-        assert n == k * 8 && n >= last
-        last = n
-    }
-    assert filled(0.0, 200.0, 44.0, 1.0) == 0.0 && filled(1.0, 200.0, 44.0, 199.0) == 1.0
-    assert filled(0.5, 200.0, 44.0, 10.0) == 1.0 && filled(0.5, 200.0, 44.0, 190.0) == 0.0
+test "coloured tabs get a ground until a while after, also one that was closed" {
+    let a = App { id: 7, saved: true, green: true, tabs: [Tab { work: Work { tab: 8 } }] }
+    let hand = Spot { x: 150.0, y: 20.0, wide: 818.0 }
+    a.wear(1_000_000_000)
+    assert a.coats(hand) == [Coat { tab: 7, left: 84.0, wide: 212.0, look: .Saved { green: true }, ground: 0x212121 }]
+    // What is done with the film ends it, but its ground falls apart first.
+    update(mut a, .Press { space: false })
+    a.wear(1_100_000_000)
+    assert a.worn[0].bare && a.coats(hand)[0].look == .Saved { green: false }
+    a.wear(1_700_000_000)
+    assert !a.worn[0].bare && a.coats(hand).len() == 1
+    a.wear(2_100_000_000)
+    assert a.worn.len() == 0
+    a.worn.push(Worn { tab: 3, last: 0 })
+    assert a.coats(hand)[0].left < 0.0
+    a.filled = true
+    assert a.coats(hand).len() == 0
 }
 
 test "a cookie goes back to its site without the quotes that yt-dlp puts round it" {
     assert cookie_header("ttwid=1%7Cab; Domain=.tiktok.com; Path=/; Secure; Expires=1; tt_chain_token=\"ab+c/d==\"; Domain=.tiktok.com; Path=/") == "ttwid=1%7Cab; tt_chain_token=ab+c/d=="
     assert cookie_header("a=\"x\\054y\\\"z\"; b=\"; c=\"\\777\"") == "a=x,y\"z; b=\"; c=777"
+}
+
+test "at its end the film starts over without a sign, also when it is shorter than its site says" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 20.0, title: "Film", source: HD })
+    a.act(.Toggle)
+    a.act(.Tick { at: 19.3, playing: true })
+    assert !a.state.at_end()
+    a.act(.Tick { at: 19.4, playing: false })
+    assert a.state.at_end()
+    update(mut a, .Press { space: false })
+    update(mut a, .Lift { over: true })
+    a.tap_once()
+    assert a.state.playing && a.state.head == 0.0 && !a.sign && !a.state.at_end()
+}
+
+test "two presses on the film fill the screen and never stop it" {
+    let a = App { open: true, film: .Ready }
+    a.act(.Open { seconds: 20.0, title: "Film", source: HD })
+    a.act(.Toggle)
+    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    for i in 0..2 {
+        for e in [ui.Input.Down { x: 400.0, y: 200.0 }, ui.Input.Up { x: 400.0, y: 200.0 }] {
+            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        }
+        assert a.full == (i == 1) && a.state.playing
+    }
+    assert a.tap is .None
+    // Where the second one was slow, the first is undone.
+    a.tap_once()
+    assert !a.state.playing
+    update(mut a, .Twice)
+    assert !a.full && a.state.playing
+    assert !a.sign && a.press is .None
 }

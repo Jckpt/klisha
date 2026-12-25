@@ -12,6 +12,7 @@ priv struct Played {
     killed: u64 = 0
     saves: Vec<Fault> = []
     words: str = ""
+    shown: str = ""
 }
 
 priv service Director {
@@ -23,6 +24,8 @@ priv service Director {
     fn killed() -> u64
     /// The file of subtitles that was last saved with a film.
     fn words_saved() -> str
+    /// The file that was last shown in the Finder.
+    fn revealed() -> str
 }
 
 priv layer Staged: Jobs, Player, Desk, Director {
@@ -47,13 +50,17 @@ priv layer Staged: Jobs, Player, Desk, Director {
     fn seen() -> Seen { Seen { film: .Ready } }
     fn peek(_left: f64, _foot: f64, _tile: Option<Tile>) {}
     fn dusk(_tab: u64, _picture: str) {}
+    fn coats(_list: Vec<Coat>, _beat: f64) {}
     fn show(_screen: Screen, _volume: f64, _speed: f64) {}
     fn play(_on: bool) {}
     fn seek(_at: f64) {}
-    fn save(_file: str, words: str, _name: str) fails { Fault } {
+    fn save(_file: str, words: str, name: str) -> str fails { Fault } {
         if std.sync.Shared.with_mutex(s, { mut s => s.saves.len() > 0 }) { fail .Unsaved }
         std.sync.Shared.with_mutex(s, { mut s => s.words = words.clone() })
+        "/Downloads/${name}"
     }
+    fn reveal(file: str) { std.sync.Shared.with_mutex(s, { mut s => s.shown = file.clone() }) }
+    fn revealed() -> str { std.sync.Shared.with_mutex(s, { mut s => s.shown.clone() }) }
     fn clipboard() -> str { "https://x.y/film" }
     fn choose() -> str { "/films/holiday.mov" }
     fn dropped() -> Vec<str> { [] }
@@ -92,6 +99,23 @@ test "from the clipboard to a saved file" {
         update(mut a, .Do(.Export))
         turns(mut a, mut w)
         assert a.saved && !a.out.busy() && Director.started() == "yt-dlp ffmpeg ffmpeg "
+        // Its tab leads to the file, also from another one, and is green until then.
+        assert a.file.starts_with("/Downloads/") && a.is_green(0)
+        update(mut a, .Peek { at: .Some(0.5), held: false })
+        assert a.is_green(0)
+        update(mut a, .Tab(.New))
+        turns(mut a, mut w)
+        assert a.is_green(0) && !a.is_green(1)
+        update(mut a, .Reveal(0))
+        turns(mut a, mut w)
+        assert a.at == 1 && a.tabs[0].saved && Director.revealed() == a.tabs[0].file
+        update(mut a, .Tab(.Go(0)))
+        turns(mut a, mut w)
+        assert a.saved && a.reveal == "" && !a.is_green(0)
+        // Whatever is done with the film ends it too.
+        a.green = true
+        update(mut a, .Press { space: false })
+        assert a.saved && !a.is_green(0)
         // The same clip again is not taken twice.
         update(mut a, .Do(.Export))
         turns(mut a, mut w)
@@ -190,9 +214,10 @@ test "the film can be trimmed on while it exports, and the export stays as it wa
         a.tell(.Taken)
         turns(mut a, mut w)
         assert a.saved && !a.out.busy() && a.state.end != end
+        assert a.is_green(0)
         update(mut a, .Tab(.Go(0)))
         turns(mut a, mut w)
-        assert !a.saved
+        assert a.saved && !a.is_green(0)
     }
 }
 
@@ -326,6 +351,22 @@ test "a film starts by itself, but in a tab behind only once that shows" {
     }
 }
 
+test "the volume is kept once it is let go of" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w", settings: "/s/settings.json" })
+        update(mut a, .Loud { to: 0.4, held: true })
+        turn(mut a, mut w)
+        assert a.volume() == 0.4 && Settings.load("/s/settings.json").sound == 1.0
+        update(mut a, .Loud { to: 0.3, held: false })
+        turn(mut a, mut w)
+        assert Settings.load("/s/settings.json").sound == 0.3
+        update(mut a, .Mute)
+        turn(mut a, mut w)
+        let next = App { settings: Settings.load("/s/settings.json") }
+        assert next.volume() == 0.0 && next.settings.sound == 0.3
+    }
+}
+
 test "a film that is held goes fast and stands still again, and a short press starts it" {
     provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
         let (a, w) = (App { open: true, has_preview: true }, Work { cache: "/w", settings: "/s/settings.json" })
@@ -341,6 +382,15 @@ test "a film that is held goes fast and stands still again, and a short press st
         update(mut a, .Press { space: false })
         update(mut a, .Lift { over: false })
         assert !a.state.playing
+        // It waits a moment for a second press.
+        update(mut a, .Press { space: false })
+        update(mut a, .Lift { over: true })
+        turn(mut a, mut w)
+        assert !a.sign && a.tap is .Some(_)
+        std.sys.Clock.sleep(std.time.millis(250))
+        turn(mut a, mut w)
+        assert a.sign && a.tap is .None
+        a.sign = false
         // The key is up again by the next turn.
         update(mut a, .Press { space: true })
         turn(mut a, mut w)

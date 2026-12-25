@@ -23,6 +23,10 @@ pub struct Tab {
     pub looking: bool = false
     pub has_preview: bool = true
     pub saved: bool = false
+    /// Where that is.
+    pub file: str = ""
+    /// Whether nothing was done with the tab since, which is green until then.
+    pub green: bool = false
     pub load: bool = false
     pub acts: Vec<Act> = []
     pub track: u64 = 0
@@ -33,7 +37,14 @@ pub struct Tab {
 
 /// A tab that was just closed, while its place in the row closes too: the how manieth it was, the place of the tab after it,
 /// how it looks, and for how many turns it stays.
-pub struct Gone { pub n: u64, pub at: u64, pub face: (str, Badge, Doing), pub left: u64 = 12 }
+pub struct Gone { pub n: u64, pub at: u64, pub id: u64, pub face: (str, Badge, Doing), pub left: u64 = 12 }
+
+/// The ground of a tab as `coat.m` draws it: which one, from where, how wide, and on what. One from below 0 was closed.
+@derive(Eq, Show)
+pub struct Coat { pub tab: u64, pub left: f32, pub wide: f32, pub look: Doing, pub ground: u32 }
+
+/// Since when a tab is not coloured any more. While it is `bare` it draws no ground of its own.
+pub struct Worn { pub tab: u64, pub last: u64, pub bare: bool = true }
 
 @derive(Eq, Show)
 pub enum Msg {
@@ -42,6 +53,8 @@ pub enum Msg {
     Paste
     Browse
     Tab(Move)
+    /// Shows what the tab in that place has saved, in the Finder.
+    Reveal(u64)
     /// Escape.
     Leave
     Mute
@@ -67,6 +80,8 @@ pub enum Msg {
     Press { space: bool }
     /// The pointer lets go of it, over the film or not.
     Lift { over: bool }
+    /// It is pressed a second time, right after the first.
+    Twice
     /// Fills the screen with the film, or goes back to the window.
     Full
     /// Puts the bar to trim on over the film, or takes it away.
@@ -89,6 +104,8 @@ pub struct App {
     pub id: u64 = 0
     pub shut: u64 = 0
     pub gone: Vec<Gone> = []
+    /// The tabs that are coloured, or were a moment ago.
+    pub worn: Vec<Worn> = []
     /// The signs of the sites the films are from, and those the window does not have yet.
     pub signs: Vec<(str, ui.ImageId)> = []
     pub fresh: Vec<(str, Vec<u8>)> = []
@@ -128,9 +145,7 @@ pub struct App {
     /// Where the pointer is on the line there, from 0 to 1, and whether it holds it.
     pub peek: Option<f64> = .None
     pub held: bool = false
-    pub muted: bool = false
-    /// The volume when not muted, and whether the pointer holds it.
-    pub sound: f64 = 1.0
+    /// Whether the pointer holds the volume.
     pub louder: bool = false
     /// How many times as fast the film plays.
     pub speed: f64 = 1.0
@@ -149,6 +164,10 @@ pub struct App {
     /// Whether the film says that it was just stopped or started, since `signed` in clock nanoseconds.
     pub sign: bool = false
     pub signed: u64 = 0
+    /// Since when a press on the film waits for a second one, in clock nanoseconds, or 0 until the next turn.
+    pub tap: Option<u64> = .None
+    /// Whether the film played before the last press, for a second one that comes late.
+    pub tapped: Option<bool> = .None
     /// Whether the settings are to be saved, and the film shown in another quality.
     pub changed: bool = false
     pub other: bool = false
@@ -157,13 +176,19 @@ pub struct App {
     /// Where the pointer holds the timeline.
     pub last: f64 = 0.0
     pub near: f64 = 0.0
-    /// Whether an export was saved and its tab says so, until that is pressed.
+    /// Whether an export was saved. Its tab leads to the file until the next one.
     pub saved: bool = false
+    /// Where that is.
+    pub file: str = ""
+    /// Whether nothing was done with the tab since, which is green until then.
+    pub green: bool = false
     /// Why the link does not open.
     pub error: str = ""
     pub acts: Vec<Act> = []
     pub load: bool = false
     pub paste: bool = false
+    /// The file to show in the Finder.
+    pub reveal: str = ""
     pub browse: bool = false
     /// Whether the export popup has been drawn, so that the small film can go into it.
     pub drawn: bool = false
@@ -194,11 +219,19 @@ pub fn App.fast(a: App) -> bool { a.press is .Some(p) && p.fast }
 pub fn App.lift(mut a: App, over: bool) {
     let .Some(p) = a.press else { return }
     a.press = .None
-    if p.fast { if a.state.playing && !p.played { a.act(.Toggle) } } else if over { update(mut a, .Do(.Toggle)) }
+    a.tapped = .None
+    if p.fast { if a.state.playing && !p.played { a.act(.Toggle) } } else if over { if p.space { update(mut a, .Do(.Toggle)) } else { a.tap = .Some(0) } }
+}
+
+/// No second press came, so the film stops or starts.
+pub fn App.tap_once(mut a: App) {
+    a.tap = .None
+    a.tapped = if a.state.at_end() { .None } else { .Some(a.state.playing) }
+    update(mut a, .Do(.Toggle))
 }
 
 /// How loud the film is, from 0 to 1.
-pub fn App.volume(a: App) -> f64 { if a.muted { 0.0 } else { a.sound } }
+pub fn App.volume(a: App) -> f64 { if a.settings.muted { 0.0 } else { a.settings.sound } }
 
 /// Tells the panel which marked parts matter.
 pub fn App.mark(mut a: App) { let list = a.media.skips(a.settings); a.act(.Skips { list, trim: a.settings.trim }) }
@@ -216,7 +249,7 @@ pub fn App.tell(mut a: App, move e: Event) {
 /// Opens the export, unless one goes on in this tab.
 priv fn App.prepare(mut a: App) {
     if a.out.busy() { return }
-    a.saved = false
+    a.green = false
     a.out.error = ""
     a.act(.Prepare)
     // What is to be known of the last one, while the same would come out.
@@ -249,7 +282,19 @@ pub fn App.begin(mut a: App) {
 /// Whether the tab has nothing in it.
 pub fn App.is_blank(a: App) -> bool { !a.open && !a.looking && !a.load }
 
+/// Whether it is something done with the film that shows.
+priv fn Msg.touches(m: Msg) -> bool {
+    match m {
+        .Do(_) | .Choose(_) | .Press { .. } | .Twice | .Peek { held: true, .. } | .Slip { .. } | .Full | .Trim | .Mute | .Loud { .. } | .Settings(_) | .Speed(_) => true
+        _ => false
+    }
+}
+
+/// Whether the tab in that place is green.
+pub fn App.is_green(a: App, i: u64) -> bool { if i == a.at { a.saved && a.green } else { let k = if i > a.at { i - 1 } else { i }; k < a.tabs.len() && a.tabs[k].saved && a.tabs[k].green } }
+
 pub fn update(mut a: App, move msg: Msg) {
+    if msg.touches() { a.green = false }
     match msg {
         .Do(e) => {
             a.menu = .None
@@ -258,13 +303,20 @@ pub fn update(mut a: App, move msg: Msg) {
             if e is .Export { a.export(); return }
             if e is .Prepare { a.prepare(); return }
             let played = a.state.playing
-            let toggles = e is .Toggle
+            // Starting over needs no sign.
+            let toggles = e is .Toggle && !a.state.at_end()
+            if e is .Toggle { a.sign = false }
             a.act(move e)
             if toggles && a.state.playing != played && a.has_preview { a.sign = true; a.signed = 0 }
         }
         .Paste => a.paste = true
         .Browse => a.browse = true
         .Tab(m) => a.moves.push(m)
+        .Reveal(i) => {
+            if i == a.at { a.reveal = a.file.clone(); a.green = false; return }
+            let k = if i > a.at { i - 1 } else { i }
+            if k < a.tabs.len() { a.reveal = a.tabs[k].file.clone(); a.tabs[k].green = false }
+        }
         .Leave => {
             if a.menu is .Some(_) { a.menu = .None } else if a.page is .Some(.Of(p)) { a.page = .Some(p.page()) } else if a.page is .Some(_) { a.page = .None } else if a.full { a.full = false } else if a.state.exporting { update(mut a, .Do(.Back)) } else if a.trims { update(mut a, .Trim) }
         }
@@ -287,11 +339,13 @@ pub fn update(mut a: App, move msg: Msg) {
         .Track(i) => { a.track = i; a.page = .Some(.Main); if !a.settings.words { a.settings.words = true; a.changed = true } }
         .Speed(to) => { a.speed = to; a.page = .Some(.Main) }
         // Sound that comes back can be heard.
-        .Mute => { a.muted = !a.muted; a.sound = std.num.max(a.sound, 0.1) }
+        .Mute => { a.settings.muted = !a.settings.muted; a.settings.sound = std.num.max(a.settings.sound, 0.1); a.changed = true }
         .Loud { to, held } => {
             a.louder = held
-            a.muted = to < 0.01
-            if !a.muted { a.sound = to }
+            a.settings.muted = to < 0.01
+            if !a.settings.muted { a.settings.sound = to }
+            // Kept once it is let go of.
+            if !held { a.changed = true }
         }
         .List(m) => a.menu = if a.menu == m { .None } else { m }
         .Choose(e) => update(mut a, .Do(move e))
@@ -304,6 +358,15 @@ pub fn update(mut a: App, move msg: Msg) {
         // A key that is held is pressed again and again.
         .Press { space } => if a.press is .None { a.press = .Some(Press { space }) }
         .Lift { over } => a.lift(over)
+        .Twice => {
+            // The first press has stopped or started it when the second one is slow, which was not meant.
+            a.tap = .None
+            if a.tapped is .Some(played) && a.state.playing != played { a.act(.Toggle) }
+            a.tapped = .None
+            a.press = .None
+            a.sign = false
+            update(mut a, .Full)
+        }
         .Full => { a.full = !a.full; a.page = .None; a.peek = .None; a.held = false }
         .Trim => { if a.state.grip is .Some(_) { a.act(.Drop) }; a.trims = !a.trims; a.page = .None; a.peek = .None; a.held = false }
         .Peek { at, held } => {

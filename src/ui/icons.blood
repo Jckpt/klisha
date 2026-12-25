@@ -3,7 +3,7 @@
 namespace klisha
 
 @derive(Copy, Eq, Show)
-pub enum Icon { Left, Right, Play, Pause, Sound, Muted, Trim, Close, Settings, Expand, Shrink, Plus, Film, Page, Words, NoWords, Check, Wrong, Link, Folder }
+pub enum Icon { Left, Right, Play, Pause, Sound, Muted, Trim, Close, Settings, Expand, Shrink, Plus, Film, Page, Words, NoWords, Wrong, Link, Folder, Leave, Again }
 
 priv const PI: f32 = 3.1415927
 
@@ -55,7 +55,24 @@ priv fn corners(mut c: ui.canvas.Ctx, p: Pen, bend: f32, end: f32) {
 priv fn sketch(mut c: ui.canvas.Ctx, p: Pen, icon: Icon) {
     match icon {
         .Left => trace(mut c, p, [(15.0, 18.0), (9.0, 12.0), (15.0, 6.0)])
-        .Check => trace(mut c, p, [(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)])
+        // An arrow round a circle, whose ends are well apart.
+        .Again => {
+            bow(mut c, p, 12.0, 12.0, 9.0, -2.3932, 2.618)
+            trace(mut c, p, [(5.4, 5.88), (3.0, 8.0)])
+            trace(mut c, p, [(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)])
+        }
+        // An arrow out of a square.
+        .Leave => {
+            bow(mut c, p, 19.0, 19.0, 2.0, 0.0, PI / 2.0)
+            bow(mut c, p, 5.0, 19.0, 2.0, PI / 2.0, PI)
+            bow(mut c, p, 5.0, 5.0, 2.0, PI, PI * 1.5)
+            trace(mut c, p, [(21.0, 13.0), (21.0, 19.0)])
+            trace(mut c, p, [(19.0, 21.0), (5.0, 21.0)])
+            trace(mut c, p, [(3.0, 19.0), (3.0, 5.0)])
+            trace(mut c, p, [(5.0, 3.0), (11.0, 3.0)])
+            trace(mut c, p, [(21.0, 3.0), (12.0, 12.0)])
+            trace(mut c, p, [(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)])
+        }
         .Wrong => {
             bow(mut c, p, 12.0, 12.0, 10.0, 0.0, 2.0 * PI)
             trace(mut c, p, [(12.0, 8.0), (12.0, 12.0)])

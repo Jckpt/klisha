@@ -17,6 +17,8 @@ pub service Player {
     fn show(screen: Screen, volume: f64, speed: f64)
     /// Until a film shows there is smoke in its place. A picture on the web comes out of it, or none when the name is empty.
     fn dusk(tab: u64, picture: str)
+    /// Colours the grounds of tabs. They slide to their places when `beat` is another than before, unless it is 0.
+    fn coats(list: Vec<Coat>, beat: f64)
     /// Puts a small picture `left` from the left side of the window and `foot` above its bottom, or takes it away.
     fn peek(left: f64, foot: f64, tile: Option<Tile>)
     fn play(on: bool)
@@ -25,8 +27,10 @@ pub service Player {
 
 /// What the Mac does with files and the clipboard.
 pub service Desk {
-    /// Copies a file to Downloads, with its subtitles beside it if there are any.
-    fn save(file: str, words: str, name: str) fails { Fault }
+    /// Copies a file to Downloads, with its subtitles beside it if there are any. Says where it is then.
+    fn save(file: str, words: str, name: str) -> str fails { Fault }
+    /// Shows a file in the Finder.
+    fn reveal(file: str)
     fn clipboard() -> str
     /// Asks for a film on the disk. Empty when the person changed their mind.
     fn choose() -> str
@@ -104,6 +108,14 @@ pub layer Player.Live: Player needs { Mac } {
         Mac.place(match screen { .Hidden => 0, .Trim => 1, .Export => 2, .Full => 3 })
     }
     fn dusk(tab: u64, picture: str) { Mac.dusk(tab.to_i64(), picture) }
+    fn coats(list: Vec<Coat>, beat: f64) {
+        let all: Vec<f64> = []
+        for c in list {
+            let (kind, part): (f64, f64) = match c.look { .Nothing => (0.0, 0.0), .Exports(x) => (1.0, x), .Failed(x) => (2.0, x), .Saved { green } => (if green { 3.0 } else { 0.0 }, 1.0) }
+            for x in [c.tab.to_f64(), c.left.to_f64(), c.wide.to_f64(), kind, part, c.ground.to_f64()] { all.push(x) }
+        }
+        Mac.coats(all, beat)
+    }
     fn peek(left: f64, foot: f64, tile: Option<Tile>) {
         let t = tile ?? Tile { width: 1.0, height: 1.0 }
         let (w, h) = t.size()
@@ -114,9 +126,13 @@ pub layer Player.Live: Player needs { Mac } {
 }
 
 pub layer Desk.Live: Desk needs { Mac } {
-    fn save(file: str, words: str, name: str) fails { Fault } {
-        if Mac.save(file, words, name) != 1 { fail .Unsaved }
+    fn save(file: str, words: str, name: str) -> str fails { Fault } {
+        let room: Vec<u8> = Vec.filled(4096, 0)
+        let n = Mac.save(file, words, name, mut room).to_u64()
+        if n == 0 { fail .Unsaved }
+        std.text.from_utf8_lossy(room[0..n])
     }
+    fn reveal(file: str) { Mac.reveal(file) }
     fn clipboard() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
         let n = Mac.paste(mut room).to_u64()
@@ -167,6 +183,8 @@ pub extern service Mac {
     fn page(at: [u8], mut out: [u8]) -> i64 = "klisha_page"
     @target(os = "macos")
     fn dusk(tab: i64, picture: [u8]) = "klisha_dusk"
+    @target(os = "macos")
+    fn coats(list: [f64], beat: f64) = "klisha_coats"
     @target(os = "macos")
     fn dim() -> i32 = "klisha_dim"
     /// 0 hides the film, 1 is for the trimming screen, 2 for the export screen, 3 for the whole screen.
@@ -229,7 +247,10 @@ pub extern service Mac {
     /// Copies the clipboard's text into `out` and returns its length, or 0 when it has none or too much.
     @target(os = "macos")
     fn paste(mut out: [u8]) -> i64 = "klisha_paste"
-    /// Copies a file to Downloads, and `words` beside it under the same name. Returns whether it did.
+    /// Copies a file to Downloads, and `words` beside it under the same name. Copies its path into `out` and returns the length,
+    /// or 0 when it could not.
     @target(os = "macos")
-    fn save(file: [u8], words: [u8], name: [u8]) -> i32 = "klisha_save"
+    fn save(file: [u8], words: [u8], name: [u8], mut out: [u8]) -> i64 = "klisha_save"
+    @target(os = "macos")
+    fn reveal(file: [u8]) = "klisha_reveal"
 }

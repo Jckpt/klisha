@@ -15,6 +15,9 @@ pub struct Settings {
     pub words: bool = false
     pub save_words: bool = false
     pub ads: Rules = Rules {}
+    /// The volume when not muted, from 0 to 1.
+    pub sound: f64 = 1.0
+    pub muted: bool = false
 }
 
 /// What to do with each kind of marked part. At first as in the SponsorBlock extension.
@@ -91,7 +94,7 @@ pub fn Pref.label(p: Pref, of: f64) -> str {
 pub fn Settings.load(file: str) -> Settings needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } => return Settings {}, std.Malformed { .. } => return Settings {} }
     let s = std.json.decode<Settings>(text) catch { std.json.Bad { .. } => return Settings {} }
-    if s.preview <= 0.0 || s.preview_fps < 0.0 { return Settings {} }
+    if s.preview <= 0.0 || s.preview_fps < 0.0 || !(s.sound > 0.0 && s.sound <= 1.0) { return Settings {} }
     for (p, _) in PREFS { if !p.values().contains(s.get(p)) { return Settings {} } }
     for (ad, _, _, _) in ADS { if !Pref.Of(ad).values().contains(s.get(.Of(ad))) { return Settings {} } }
     s
