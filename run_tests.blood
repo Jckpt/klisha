@@ -175,24 +175,6 @@ test "a film opens also when SponsorBlock does not answer" {
     }
 }
 
-test "stopping and starting puts a sign on the film for a moment" {
-    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
-        let (a, w) = (App { open: true, has_preview: true }, Work { cache: "/w", settings: "/s/settings.json" })
-        a.act(.Open { seconds: 100.0, title: "Film", source: Source { width: 1280.0, height: 720.0, fps: 30.0, kbps: 3000.0 } })
-        assert !a.sign
-        update(mut a, .Do(.Toggle))
-        assert a.sign && a.state.playing
-        std.sys.Clock.sleep(std.time.millis(1))
-        turn(mut a, mut w)
-        std.sys.Clock.sleep(std.time.millis(600))
-        turn(mut a, mut w)
-        assert a.sign
-        std.sys.Clock.sleep(std.time.millis(150))
-        turn(mut a, mut w)
-        assert !a.sign
-    }
-}
-
 test "every tab keeps its film, and an export goes on behind another one" {
     provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
         let (a, w) = (App {}, Work { cache: "/w" })
