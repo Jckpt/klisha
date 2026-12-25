@@ -24,6 +24,7 @@ jobs:
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
 
