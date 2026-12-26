@@ -278,7 +278,14 @@ static double g_came;  // when the app became the active one
 
 // Whether the film plays and the pointer has rested for that long. Coming back from another app counts as moving it.
 int32_t klisha_alone(void) {
-    if (!g_film.playing || CACurrentMediaTime() - g_came < REST) return 0;
+    // The Mac tells of a move only half a second later, so where the pointer is gets compared here.
+    static NSPoint was;
+    static double moved;
+    NSPoint at = NSEvent.mouseLocation;
+    double now = CACurrentMediaTime();
+    if (!NSEqualPoints(at, was) || NSEvent.pressedMouseButtons) moved = now;
+    was = at;
+    if (!g_film.playing || now - g_came < REST || now - moved < REST) return 0;
     static const CGEventType kinds[] = {kCGEventMouseMoved, kCGEventLeftMouseDragged, kCGEventLeftMouseUp, kCGEventLeftMouseDown};
     for (int i = 0; i < 4; i++) if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kinds[i]) < REST) return 0;
     return 1;

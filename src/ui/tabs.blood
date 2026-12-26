@@ -235,14 +235,14 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>,
         if i is .Some(i) { v.button_box("press", name, .Fill, .Fill, look, .Tab(.Go(i))) }
         if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         // The narrow ones have only their sign, and the open one only its cross.
-        let rest: f32 = 17.0 + 8.0 + 8.0 + 28.0
+        let rest: f32 = 10.0 + 17.0 + 8.0 + 26.0
         let small = whole - rest <= 8.0
         // While it exports, how far it is stands in the place of the cross, until the pointer comes for that.
         let counted: Option<f64> = if doing is .Exports(done) && !over && whole >= rest + 20.0 { .Some(done) } else { .None }
         let words = std.num.max(w - rest - (if counted is .Some(_) { 18.0 } else { 0.0 }), 0.0)
         let green = doing == .Saved { green: true }
         let leads = doing is .Saved { .. } && i is .Some(_) && !small && w >= 32.0
-        let sides = v.style(ui.Style { clip_children: true, pad: inset(if small { std.num.max((w - 17.0) / 2.0, 0.0) } else { 9.0 }, 0.0) })
+        let sides = v.style(ui.Style { clip_children: true, pad: inset(if small { std.num.max((w - 17.0) / 2.0, 0.0) } else { 10.0 }, 0.0) })
         v.row("over", ui.Box { h: .Fill, align: .Center, gap: 8.0, style: sides }) { mut v =>
             v.decorative()
             v.row("sign", ui.Box { w: .Fixed(17.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -259,10 +259,10 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>,
         }
         // It leads to the file.
         if leads && i is .Some(i) {
-            tab_button(mut v, "done", "Show in Finder", .Leave, 7.5, green, INK, .Reveal(i))
+            tab_button(mut v, "done", "Show in Finder", .Leave, 8.5, green, INK, .Reveal(i))
         }
         if counted is .Some(done) {
-            let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(std.num.max(w - 49.0, 0.0), 0.0) })
+            let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(std.num.max(w - 50.0, 0.0), 0.0) })
             v.row("counted", ui.Box { h: .Fill, align: .Center, style: place }) { mut v =>
                 let font = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Right), color: .Some(rgb(if on { INK } else { 0xc8c8c8 })) })
                 v.row("room", ui.Box { w: .Fixed(40.0), justify: .End }) { mut v => v.text("part", "${(done * 100.0).to_u64()}%", font) }
@@ -270,7 +270,7 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>,
         }
         // Not before there is room for it beside the sign.
         if counted is .None && i is .Some(i) && w >= (if small { 20.0 } else { 52.0 }) && (on || (over && !small)) {
-            tab_button(mut v, "shut", "Close tab (⌘W)", .Close, if small { (w - 20.0) / 2.0 } else { w - 26.0 }, green, if on || green { INK } else { SOFT }, .Tab(.Shut(i)))
+            tab_button(mut v, "shut", "Close tab (⌘W)", .Close, if small { (w - 20.0) / 2.0 } else { w - 25.0 }, green, if on || green { INK } else { SOFT }, .Tab(.Shut(i)))
         }
     }
 }
