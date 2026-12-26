@@ -1,0 +1,106 @@
+/// Looks for a newer Klisha and for newer versions of the programs it needs, gets them, and has the app begin anew.
+namespace klisha
+
+pub struct Renewal {
+    /// Where the app itself is. Without that nothing is looked for.
+    pub home: str = ""
+    /// What there is a newer version of.
+    pub names: Vec<str> = []
+    /// Whether that is to be had, and whether it is on its way.
+    pub wanted: bool = false
+    pub busy: bool = false
+    /// Why it could not be had.
+    pub error: str = ""
+    pub job: Option<Job> = .None
+    /// When it was last looked for, in clock nanoseconds.
+    pub looked: Option<u64> = .None
+}
+
+/// How long until it is looked for again, in clock nanoseconds.
+priv const EVERY: u64 = 21_600_000_000_000
+
+/// Prints a line for each that is not the newest. Without the web, or without Homebrew, it finds nothing.
+priv const LOOK: str = """
+new=$$(curl -fsSL -m 30 https://api.github.com/repos/Jckpt/klisha/releases/latest | plutil -extract tag_name raw -o - -) && {
+  have=$$(plutil -extract CFBundleShortVersionString raw "$$1/Contents/Info.plist").$$(plutil -extract CFBundleVersion raw "$$1/Contents/Info.plist")
+  last=$$(printf '%s\\n' "$$have" "$${new#v}" | sort -V | tail -1)
+  [ "$$last" = "$$have" ] || echo Klisha
+}
+if command -v brew >/dev/null; then
+  pinned=$$(brew list --pinned)
+  names=$$(brew list --formula -1 | grep -xE 'mpv|ffmpeg|yt-dlp' | grep -vxF "$${pinned:--}")
+  [ -z "$$names" ] || brew outdated --formula --quiet $$names | grep -xE 'mpv|ffmpeg|yt-dlp'
+fi
+exit 0
+"""
+
+/// The new app is checked before it takes the place of this one, which goes on with its own files until it ends.
+priv const GET: str = """
+set -e
+home=$$1; shift
+tmp=$$(mktemp -d)
+new=$$(dirname "$$home")/.klisha-$$$$.app
+trap 'hdiutil detach -quiet "$$tmp/disk" 2>/dev/null || true; rm -rf "$$tmp" "$$new"' EXIT
+programs=
+for name; do if [ "$$name" = Klisha ]; then app=1; else programs="$$programs $$name"; fi; done
+if [ "$$app" ]; then
+  curl -fsSL https://api.github.com/repos/Jckpt/klisha/releases/latest -o "$$tmp/release"
+  sum=$$(plutil -extract assets.0.digest raw -o - "$$tmp/release")
+  curl -fsSL "$$(plutil -extract assets.0.browser_download_url raw -o - "$$tmp/release")" -o "$$tmp/klisha.dmg"
+  echo "$${sum#sha256:}  $$tmp/klisha.dmg" | shasum -a 256 -c - >/dev/null
+  mkdir "$$tmp/disk"
+  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$$tmp/disk" "$$tmp/klisha.dmg"
+  ditto "$$tmp/disk/Klisha.app" "$$new"
+  codesign --verify --strict "$$new"
+fi
+[ -z "$$programs" ] || brew upgrade --formula $$programs
+if [ "$$app" ]; then
+  mv "$$home" "$$tmp/old.app"
+  mv "$$new" "$$home" || { mv "$$tmp/old.app" "$$home"; exit 1; }
+fi
+"""
+
+/// Whether the button for it shows.
+pub fn Renewal.shows(r: Renewal) -> bool { r.names.len() > 0 }
+
+/// What the button says.
+pub fn Renewal.says(r: Renewal) -> str {
+    if r.wanted || r.busy { "Updating" } else if r.error.len() > 0 { r.error.clone() } else { "Update available" }
+}
+
+priv fn Renewal.run(mut r: Renewal, w: Work, script: str, rest: Vec<str>) needs { Jobs } fails { Fault } {
+    let args: Vec<str> = ["/bin/sh", "-c", script.clone(), "sh", r.home.clone()]
+    args.append_cloned(rest)
+    r.job = .Some(Jobs.start(std.path.join(w.cache, "renewal"), "Update", args)?)
+}
+
+/// The next step of it. `free` is whether nothing is being exported, for that needs the programs as they are.
+/// Whether everything is there and the app can begin anew.
+pub fn Renewal.step(mut r: Renewal, w: Work, free: bool) -> bool needs { Jobs, std.sys.Clock } {
+    if r.home.len() == 0 { return false }
+    try {
+        if r.job.clone() is .Some(job) {
+            if Jobs.look(job)? is .Running(_) { return false }
+            r.job = .None
+            if r.busy { return true }
+            r.names = std.text.from_utf8_lossy(Jobs.output(job)?).split("\n").filter { x => x.len() > 0 }
+            return false
+        }
+        if r.wanted {
+            if !free { return false }
+            r.wanted = false
+            r.busy = true
+            r.run(w, GET, r.names.clone())?
+            return false
+        }
+        let now = std.sys.Clock.now()
+        if now - (r.looked ?? 0) < EVERY && r.looked is .Some(_) { return false }
+        r.looked = .Some(now)
+        r.run(w, LOOK, [])?
+    } catch { f => {
+        r.job = .None
+        if r.busy { r.error = f.say() }
+        r.busy = false
+    } }
+    false
+}

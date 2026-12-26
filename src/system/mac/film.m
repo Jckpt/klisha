@@ -13,7 +13,7 @@
 // libmpv is where Homebrew puts it, like yt-dlp and ffmpeg, which are not a part of the app either.
 #define FUNCTIONS(X) \
     X(create) X(set_option_string) X(request_log_messages) X(initialize) X(error_string) X(observe_property) \
-    X(set_wakeup_callback) X(command_async) X(set_property_async) X(wait_event) X(terminate_destroy) \
+    X(set_wakeup_callback) X(command_async) X(set_property_async) X(get_property_async) X(wait_event) X(terminate_destroy) \
     X(render_context_create) X(render_context_set_update_callback) X(render_context_free) \
     X(render_context_update) X(render_context_render) X(render_context_report_swap)
 #define FIELD(name) __typeof__(&mpv_##name) name;
@@ -44,6 +44,9 @@ enum { PIECES = 64, PARTS = 16 };
 #define BEHIND "50MiB"
 #define RESTING "1MiB"
 
+// What mpv, its decoder and its sound take beside what can be counted, in bytes, as measured: while a film shows, and at rest.
+static const double SHOWS = 55e6, RESTS = 9e6;
+
 // mpv times its work on the graphics card, and nobody reads it. On a Mac each time sends the work off in one more part, which costs
 // the processor a seventh more for a film.
 static void no_begin(GLenum what, GLuint query) { (void)what; (void)query; }
@@ -64,7 +67,9 @@ static void *gl_function(void *ctx, const char *name) {
     double _wanted, _target;  // the newest jump not yet begun, and where the one under way will land, or -1
     double _at, _rate;
     bool _follows;            // the place is where the film is, and not where it was sent
-    bool _starved;
+    bool _starved, _rests, _asked;  // whether mpv was asked for `_cached`
+    double _cached;           // how much of the film is in memory, in bytes
+    _Atomic(size_t) _painted;  // how large its surfaces are together, in bytes
     Piece _pieces[PIECES];
     int _pieces_n, _parts_n;
     double _length, _parts[PARTS][2];
@@ -132,6 +137,9 @@ static void has_picture(void *film) {
     const char *options[][2] = {
         {"config", "no"}, {"ytdl", "no"}, {"vo", "libmpv"}, {"video-sync", "display-vdrop"}, {"hwdec", "videotoolbox"}, {"pause", "yes"}, {"keep-open", "yes"},
         {"hr-seek", "yes"}, {"sid", "no"}, {"osd-level", "0"}, {"input-media-keys", "no"}, {"audio-client-name", "Klisha"}, {"target-prim", "bt.709"},
+        // What changes the speed of the sound stays in, for putting it in and taking it out clicks. And sound that is already on its
+        // way plays on at the old speed, while the picture has the new one, so little is.
+        {"af", "scaletempo2"}, {"audio-buffer", "0.05"},
         // Its own scripts, for windows that it draws itself.
         {"load-stats-overlay", "no"}, {"load-console", "no"}, {"load-select", "no"}, {"load-positioning", "no"}, {"load-commands", "no"}, {"load-context-menu", "no"},
         // Nor the subtitles that lie next to a film, for which it goes through the whole folder.
@@ -240,6 +248,12 @@ static void has_picture(void *film) {
                 _target = -1;
                 [self jump];
                 break;
+            case MPV_EVENT_GET_PROPERTY_REPLY: {
+                const mpv_node *bytes = e->error < 0 ? NULL : entry(((mpv_event_property *)e->data)->data, "total-bytes");
+                _cached = bytes && bytes->format == MPV_FORMAT_INT64 ? bytes->u.int64 : 0;
+                _asked = false;
+                break;
+            }
             case MPV_EVENT_COMMAND_REPLY:
                 if (e->error < 0 && _target >= 0) { _target = -1; [self jump]; }
                 break;
@@ -310,6 +324,13 @@ static const mpv_node *entry(const mpv_node *map, const char *key) {
     return n;
 }
 
+// mpv says how much it has only when it is asked, so the next look knows what there is now.
+- (double)memory {
+    if (!_mpv) return 0;
+    if (!_asked) _asked = mpv.get_property_async(_mpv, 0, "demuxer-cache-state", MPV_FORMAT_NODE) >= 0;
+    return _cached + _painted + (_rests ? RESTS : SHOWS);
+}
+
 - (bool)seeking { return _wanted >= 0 || _target >= 0; }
 - (bool)waiting { return _state == LOADING || (_playing && _starved); }
 - (double)time { return _wanted >= 0 ? _wanted : _target >= 0 ? _target : _at; }
@@ -368,6 +389,7 @@ static const mpv_node *entry(const mpv_node *map, const char *key) {
 }
 
 - (void)rest:(bool)on {
+    _rests = on;
     if (on) { [self play:false]; [self tell:@[ @"set", @"vid", @"no" ]]; }
     [self tell:@[ @"set", @"demuxer-max-bytes", on ? @RESTING : @AHEAD ]];
     [self tell:@[ @"set", @"demuxer-max-back-bytes", on ? @RESTING : @BEHIND ]];
@@ -421,6 +443,7 @@ static const mpv_node *entry(const mpv_node *map, const char *key) {
     glDeleteFramebuffers(SURFACES, _frames);
     glDeleteTextures(SURFACES, _textures);
     for (int i = 0; i < SURFACES; i++) if (_surfaces[i]) { CFRelease(_surfaces[i]); _surfaces[i] = NULL; }
+    _painted = 0;
 }
 
 - (void)tearDown {
@@ -453,6 +476,7 @@ static const mpv_node *entry(const mpv_node *map, const char *key) {
         _surfaces[i] = IOSurfaceCreate((__bridge CFDictionaryRef)@{
             (id)kIOSurfaceWidth : @(s.width), (id)kIOSurfaceHeight : @(s.height), (id)kIOSurfaceBytesPerElement : @4, (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA')
         });
+        _painted += IOSurfaceGetAllocSize(_surfaces[i]);
         IOSurfaceSetValue(_surfaces[i], kIOSurfaceColorSpace, (__bridge CFTypeRef)colours);
         glBindTexture(GL_TEXTURE_RECTANGLE, _textures[i]);
         CGLTexImageIOSurface2D(_gl, GL_TEXTURE_RECTANGLE, GL_RGBA8, (GLsizei)s.width, (GLsizei)s.height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, _surfaces[i], 0);

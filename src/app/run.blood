@@ -373,6 +373,15 @@ priv fn drag_tab(mut a: App, hand: Spot) needs { Desk } {
     if a.grab is .Some(from) && std.f32.abs(hand.x - from.x) + std.f32.abs(hand.y - from.y) > 5.0 { a.grab = .None; Desk.carry() }
 }
 
+/// What the tab under the pointer takes. The work of the one that shows is `w`.
+priv fn weigh_tab(mut a: App, w: Work, hand: Spot) needs { Player } {
+    a.takes = 0.0
+    if a.tab_row(hand.wide).at(hand.x, hand.y) is .Some(i) {
+        let (tab, job) = if i == a.at { (w.tab, w.job.clone()) } else { let k = a.slot(i); (a.tabs[k].work.tab, a.tabs[k].work.job.clone()) }
+        a.takes = Player.memory(tab, if job is .Some(j) { j.pid } else { 0 })
+    }
+}
+
 /// Copies what the player does into the panel.
 priv fn watch(mut a: App, hand: Spot) needs { Player, std.sys.Clock } {
     let wide = hand.wide
@@ -486,7 +495,11 @@ pub fn turn(mut a: App, mut w: Work) needs { Jobs, Player, Desk, std.sys.Clock, 
         trade(mut a, mut w, mut t)
         let _ = try a.tabs.insert(k, move t)
     }
+    if a.renewal.step(w, !a.exports()) { a.anew = true }
+    // An export that began meanwhile comes to its end first.
+    if a.anew && !a.exports() { a.done = true }
     unsign(mut a)
     watch(mut a, hand)
+    weigh_tab(mut a, w, hand)
     look_ahead(mut a)
 }

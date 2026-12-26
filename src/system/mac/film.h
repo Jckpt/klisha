@@ -16,6 +16,8 @@ typedef enum { LOADING = 1, READY, BROKEN } State;  // 0 is no film at all
 
 // `cuts` are the parts that playing passes over, two numbers for each, in a film `length` seconds long.
 - (instancetype)initWithVideo:(NSString *)video audio:(NSString *)audio headers:(NSArray<NSString *> *)headers source:(NSString *)source readyAt:(double)readyAt length:(double)length cuts:(const double *)cuts count:(int)count;
+// About how many bytes of memory it takes.
+@property(readonly) double memory;
 - (void)play:(bool)on;
 - (void)seek:(double)at;
 - (void)loud:(double)volume;

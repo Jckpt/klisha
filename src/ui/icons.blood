@@ -3,7 +3,7 @@
 namespace klisha
 
 @derive(Copy, Eq, Show)
-pub enum Icon { Left, Right, Play, Pause, Sound, Muted, Trim, Close, Settings, Expand, Shrink, Plus, Film, Page, Words, NoWords, Wrong, Link, Folder, Leave, Again }
+pub enum Icon { Left, Right, Play, Pause, Sound, Muted, Trim, Close, Settings, Expand, Shrink, Plus, Film, Page, Words, NoWords, Wrong, Link, Folder, Leave, Again, Renew, Gauge }
 
 priv const PI: f32 = 3.1415927
 
@@ -60,6 +60,21 @@ priv fn sketch(mut c: ui.canvas.Ctx, p: Pen, icon: Icon) {
             bow(mut c, p, 12.0, 12.0, 9.0, -2.3932, 2.618)
             trace(mut c, p, [(5.4, 5.88), (3.0, 8.0)])
             trace(mut c, p, [(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)])
+        }
+        .Gauge => {
+            bow(mut c, p, 12.0, 14.0, 10.0, 5.0 * PI / 6.0, 13.0 * PI / 6.0)
+            trace(mut c, p, [(12.0, 14.0), (16.0, 10.0)])
+        }
+        // Two arrows that follow each other round.
+        .Renew => {
+            bow(mut c, p, 12.0, 12.0, 9.0, -PI, -PI / 2.0)
+            bow(mut c, p, 12.0, 12.75, 9.75, -PI / 2.0, -0.805)
+            trace(mut c, p, [(18.74, 5.74), (21.0, 8.0)])
+            trace(mut c, p, [(21.0, 3.0), (21.0, 8.0), (16.0, 8.0)])
+            bow(mut c, p, 12.0, 12.0, 9.0, 0.0, PI / 2.0)
+            bow(mut c, p, 12.0, 11.25, 9.75, PI / 2.0, PI - 0.805)
+            trace(mut c, p, [(5.26, 18.26), (3.0, 16.0)])
+            trace(mut c, p, [(8.0, 16.0), (3.0, 16.0), (3.0, 21.0)])
         }
         // An arrow out of a square.
         .Leave => {

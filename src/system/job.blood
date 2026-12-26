@@ -32,9 +32,11 @@ priv const LAUNCH: str = "d=$$1; shift; mkdir -p \"$$d\" || exit 1; rm -f \"$$d/
 echo $$!"
 
 /// An app opened from the Finder gets a bare PATH; yt-dlp also looks there for a JavaScript runtime.
+/// Homebrew's mpv, which plays the films, comes with yt-dlp and ffmpeg. Those are used even when there are others, for they are
+/// what an update renews.
 priv fn tool_path() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? ""
-    "PATH=/opt/homebrew/bin:/usr/local/bin:${home}/.local/bin:${home}/.deno/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    "PATH=/opt/homebrew/opt/yt-dlp/bin:/opt/homebrew/opt/ffmpeg/bin:/opt/homebrew/bin:/usr/local/bin:${home}/.local/bin:${home}/.deno/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 }
 
 priv fn shell(script: str, rest: Vec<str>) -> std.sys.Command needs { std.sys.Env } {

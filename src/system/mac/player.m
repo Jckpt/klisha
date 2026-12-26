@@ -1,6 +1,7 @@
 // The film in a view above the Blood window's own view. Everything runs on the main thread.
 // The loop of the app never empties the pool that this file is called in. Without one of its own in every function that touches
 // the player, each film that was open would stay in memory.
+#include <libproc.h>
 #import "coat.h"
 #import "dusk.h"
 #import "film.h"
@@ -530,6 +531,23 @@ void klisha_tab(int64_t tab) {
         put_in(g_film);
         g_dawn = g_film.fresh ? 0 : 1;
         [CATransaction commit];
+    }
+}
+
+// What a program and all that it started take, in bytes.
+static double memory_of(pid_t pid) {
+    struct rusage_info_v4 r;
+    double all = proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&r) ? 0 : r.ri_phys_footprint;
+    pid_t some[64];
+    int n = proc_listchildpids(pid, some, sizeof some);
+    for (int i = 0; i < MIN(n, 64); i++) all += memory_of(some[i]);
+    return all;
+}
+
+double klisha_memory(int64_t tab, int64_t pid) {
+    @autoreleasepool {
+        double film = tab == g_tab ? g_film.memory + g_last.memory : g_films[@(tab)].memory;
+        return film + (pid > 0 ? memory_of((pid_t)pid) : 0);
     }
 }
 

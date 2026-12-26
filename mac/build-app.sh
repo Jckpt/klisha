@@ -22,6 +22,11 @@ else
   iconutil -c icns "$tmp/icon.iconset" -o "$app/Contents/Resources/icon.icns"
 fi
 cp mac/Info.plist "$app/Contents/Info.plist"
+# A build of one's own counts as the release it comes after, so that only a later one is offered as an update.
+if [ "$(plutil -extract CFBundleVersion raw mac/Info.plist)" = 1 ]; then
+  git fetch -q --tags || true
+  if tag=$(git describe --tags --abbrev=0 --match 'v*'); then plutil -replace CFBundleVersion -string "${tag##*.}" "$app/Contents/Info.plist"; fi
+fi
 wait $build
 codesign --force --sign - "$app"
 # Swapped in whole, so a copy that is running keeps its own files.

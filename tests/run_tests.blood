@@ -55,10 +55,11 @@ priv layer Staged: Jobs, Player, Desk, Director {
     fn look(_job: Job) -> Status fails { Fault } {
         match std.sync.Shared.with_mutex(s, { mut s => s.now.clone() }) { .Ends => .Done, .Hangs => .Running(0.0), .Fails(f) => fail f }
     }
-    fn output(_job: Job) -> Vec<u8> fails { Fault } { std.bytes.of_str(INFO) }
+    fn output(job: Job) -> Vec<u8> fails { Fault } { std.bytes.of_str(if job.tool == "Update" { "Klisha\nmpv\n" } else { INFO }) }
     fn kill(_job: Job) { std.sync.Shared.with_mutex(s, { mut s => s.killed += 1 }) }
     fn tab(_id: u64) {}
     fn forget(_id: u64) {}
+    fn memory(id: u64, pid: u64) -> f64 { (id * 100 + pid + 1).to_f64() * 1048576.0 }
     fn open(_film: Preview) -> bool { true }
     fn why() -> str { "" }
     fn close() {}
@@ -78,6 +79,7 @@ priv layer Staged: Jobs, Player, Desk, Director {
     }
     fn reveal(file: str) { std.sync.Shared.with_mutex(s, { mut s => s.shown = file.clone() }) }
     fn revealed() -> str { std.sync.Shared.with_mutex(s, { mut s => s.shown.clone() }) }
+    fn home() -> str { "/Applications/Klisha.app" }
     fn clipboard() -> str { "https://x.y/film" }
     fn choose() -> str { "/films/holiday.mov" }
     fn dropped() -> Vec<str> { [] }
@@ -457,5 +459,64 @@ test "the app asks before it ends only while something is exported" {
         let other = Work { cache: "/v" }
         does(mut b, mut other, .Quit)
         assert b.done && Director.asked(true) == 2
+    }
+}
+
+test "an update waits for an export and begins the app anew" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = started()?
+        turns(mut a, mut w)
+        assert !a.renewal.shows() && a.ends() == ENDS
+        a.renewal.home = Desk.home()
+        turns(mut a, mut w)
+        assert a.renewal.says() == "Update available" && a.renewal.names == ["Klisha", "mpv"] && a.ends() > ENDS
+        // It looks only once in a while.
+        assert Director.started() == "yt-dlp Update "
+        Director.fates([.Hangs])
+        update(mut a, .Do(.Pick(.Custom)))
+        does(mut a, mut w, .Do(.Export))
+        assert a.now.out.busy()
+        does(mut a, mut w, .Renew)
+        assert a.renewal.says() == "Updating" && !a.renewal.busy && !a.done
+        w.job = .None
+        a.now.out = State {}
+        turns(mut a, mut w)
+        assert a.done && a.anew && a.films() == ["https://x.y/film"]
+    }
+}
+
+test "an update that fails says why and can be tried again" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = started()?
+        a.renewal.home = Desk.home()
+        turns(mut a, mut w)
+        Director.fates([.Fails(.Said("no room"))])
+        does(mut a, mut w, .Renew)
+        assert a.renewal.says() == "no room" && a.renewal.shows() && !a.done
+        does(mut a, mut w, .Renew)
+        assert a.done && a.anew
+    }
+}
+
+test "the tab under the pointer tells its memory, with that of its program" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = started()?
+        does(mut a, mut w, .Tab(.New))
+        let r = a.tab_row(818.0)
+        Director.mouse(r.left(1) + 9.0, 20.0, false)
+        turns(mut a, mut w)
+        assert megabytes(a.takes) == "${w.tab * 100 + 1} MB"
+        Director.mouse(r.left(0) + 9.0, 20.0, false)
+        turns(mut a, mut w)
+        assert megabytes(a.takes) == "${a.tabs[0].work.tab * 100 + 1} MB"
+        // One that reads its link runs a program too.
+        Director.fates([.Hangs])
+        does(mut a, mut w, .Paste)
+        Director.mouse(r.left(1) + 9.0, 20.0, false)
+        turns(mut a, mut w)
+        assert megabytes(a.takes) == "${w.tab * 100 + 2} MB"
+        Director.mouse(400.0, 300.0, false)
+        turns(mut a, mut w)
+        assert a.takes == 0.0
     }
 }

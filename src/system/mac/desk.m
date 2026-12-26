@@ -30,6 +30,14 @@ void klisha_reveal(const uint8_t *p, uint64_t n) {
     }
 }
 
+// Where the app is, or nothing when the program runs without one.
+int64_t klisha_home(uint8_t *out, uint64_t room) {
+    @autoreleasepool {
+        NSString *home = NSBundle.mainBundle.bundlePath;
+        return [home.pathExtension isEqual:@"app"] ? hand_over(home, out, room) : 0;
+    }
+}
+
 // Asks for a film on the disk.
 int64_t klisha_choose(uint8_t *out, uint64_t room) {
     @autoreleasepool {

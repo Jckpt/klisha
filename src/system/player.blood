@@ -7,6 +7,8 @@ pub service Player {
     fn tab(id: u64)
     /// Lets go of the film of a tab.
     fn forget(id: u64)
+    /// About how many bytes of memory the film of a tab takes, with the program that runs for the tab, or 0 for none.
+    fn memory(id: u64, pid: u64) -> f64
     /// Loads a film. The one before shows until this one can. `false` when it is there already.
     fn open(film: Preview) -> bool
     fn close()
@@ -35,6 +37,8 @@ pub service Desk {
     fn save(file: str, words: str, name: str) -> str fails { Fault }
     /// Shows a file in the Finder.
     fn reveal(file: str)
+    /// Where the app itself is.
+    fn home() -> str
     fn clipboard() -> str
     /// Asks for a film on the disk. Empty when the person changed their mind.
     fn choose() -> str
@@ -105,6 +109,7 @@ priv fn spot(at: [f64]) -> Spot { Spot { x: at[0].to_f32(), y: at[1].to_f32(), w
 pub layer Player.Live: Player needs { Mac } {
     fn tab(id: u64) { Mac.tab(id.to_i64()) }
     fn forget(id: u64) { Mac.forget(id.to_i64()) }
+    fn memory(id: u64, pid: u64) -> f64 { Mac.memory(id.to_i64(), pid.to_i64()) }
     fn open(film: Preview) -> bool {
         let cuts: Vec<f64> = []
         for (from, to) in film.cuts { cuts.push(from); cuts.push(to) }
@@ -163,6 +168,11 @@ pub layer Desk.Live: Desk needs { Mac } {
         said(room, n)
     }
     fn reveal(file: str) { Mac.reveal(file) }
+    fn home() -> str {
+        let room: Vec<u8> = Vec.filled(4096, 0)
+        let n = Mac.home(mut room)
+        said(room, n)
+    }
     fn clipboard() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
         let n = Mac.paste(mut room)
@@ -211,6 +221,8 @@ pub extern service Mac {
     fn tab(id: i64) = "klisha_tab"
     @target(os = "macos")
     fn forget(id: i64) = "klisha_forget"
+    @target(os = "macos")
+    fn memory(id: i64, pid: i64) -> f64 = "klisha_memory"
     /// Copies what went wrong into `out` and returns its length.
     @target(os = "macos")
     fn why(mut out: [u8]) -> i64 = "klisha_why"
@@ -276,6 +288,9 @@ pub extern service Mac {
     fn seek(at: f64) = "klisha_seek"
     @target(os = "macos")
     fn loaded(mut out: [f64]) -> i32 = "klisha_loaded"
+    /// Copies the path of the app into `out` and returns its length, or 0 when the program is not in one.
+    @target(os = "macos")
+    fn home(mut out: [u8]) -> i64 = "klisha_home"
     /// Copies the path of the chosen file into `out` and returns its length, or 0.
     @target(os = "macos")
     fn choose(mut out: [u8]) -> i64 = "klisha_choose"

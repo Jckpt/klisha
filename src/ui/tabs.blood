@@ -62,7 +62,7 @@ const FREE: f32 = 40.0
 /// The row while there is room for `many`, which is not a whole number while one opens or closes.
 priv fn App.row_for(a: App, wide: f32, many: f32) -> TabRow {
     let all = a.tabs.len() + 1
-    let room = wide - TABS - ROW - ENDS - FREE
+    let room = wide - TABS - ROW - a.ends() - FREE
     let same = room / many - TAB_GAP
     if same >= 36.0 || all == 1 { return TabRow { first: 0, shown: all, w: std.num.min(same, TAB_W), on: std.num.min(same, TAB_W), open: a.at } }
     let rest = room - 36.0 - TAB_GAP
@@ -71,6 +71,9 @@ priv fn App.row_for(a: App, wide: f32, many: f32) -> TabRow {
     let first = std.num.min(if a.at > shown / 2 { a.at - shown / 2 } else { 0 }, all - shown)
     TabRow { first, shown, w, on: 36.0, open: a.at }
 }
+
+/// Whole megabytes, as the Activity Monitor counts them.
+pub fn megabytes(bytes: f64) -> str { "${whole(bytes / 1048576.0)} MB" }
 
 /// Where a tab begins, or the end of the last one.
 pub fn TabRow.left(r: TabRow, i: u64) -> f32 { TABS + (i - r.first).to_f32() * (r.w + TAB_GAP) + if i > r.open { r.on - r.w } else { 0.0 } }
@@ -89,7 +92,7 @@ pub fn TabRow.at(r: TabRow, x: f32, y: f32) -> Option<u64> {
 priv const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
 
 /// The tabs, in the Mac's bar. Beside them the window can be taken and moved.
-priv fn draw_tabs(mut v: ui.View<Msg>, a: App) {
+priv fn draw_tabs(mut v: ui.View<Msg>, mut told: Told, a: App) {
     let r = a.row_for(v.width(), v.spring("many", a.many(), SLIDE))
     let end = r.first + r.shown
     // Each of these goes up by one with every tab that opens or closes, and how far it is in between is how far that tab is.
@@ -115,7 +118,9 @@ priv fn draw_tabs(mut v: ui.View<Msg>, a: App) {
             let id = a.look_at(i).0
             let part = if whole { 1.0 } else { std.num.clamp(born - id.to_f32() + 1.0, 0.0, 1.0) }
             let w = if on { r.on } else { r.w }
-            draw_tab(mut v, a, "tab${i}", id, .Some(i), w, part, on, if on { a.now.face() } else { a.tabs[k].face() })
+            let face = if on { a.now.face() } else { a.tabs[k].face() }
+            if lit == .Some(i) && face.1 != .Icon(.Plus) { told = Told { name: face.0.clone(), left: x } }
+            draw_tab(mut v, a, "tab${i}", id, .Some(i), w, part, on, face)
             x += (w + TAB_GAP) * part
             // A line between two that have no ground of their own.
             let bare = i + 1 < end && i != a.at && i + 1 != a.at && lit != .Some(i) && lit != .Some(i + 1) && !a.is_green(i) && !a.is_green(i + 1)
@@ -266,6 +271,56 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>,
         // Not before there is room for it beside the sign.
         if counted is .None && i is .Some(i) && w >= (if small { 20.0 } else { 52.0 }) && (on || (over && !small)) {
             tab_button(mut v, "shut", "Close tab (⌘W)", .Close, if small { (w - 20.0) / 2.0 } else { w - 26.0 }, green, if on || green { INK } else { SOFT }, .Tab(.Shut(i)))
+        }
+    }
+}
+
+/// What the card of the tab under the pointer says, and where that tab begins.
+priv struct Told { name: str = "", left: f32 = 0.0 }
+
+const CARD_W: f32 = 264.0
+priv const CARD_PAD: f32 = 12.0
+priv const CARD_LINE: f32 = 18.0
+
+/// The name in one line or two of that width, the second one cut short.
+priv fn fold(mut v: ui.View<Msg>, name: str, w: f32) -> Vec<str> {
+    let font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    let lines: Vec<str> = [""]
+    for word in name.split_whitespace() {
+        let last = lines.len() - 1
+        let more = if lines[last].len() == 0 { word.clone() } else { "${lines[last]} ${word}" }
+        if lines[last].len() == 0 || v.measure_text("${more} …", font) <= w { lines[last] = more } else if last == 0 { lines.push(word.clone()) } else { lines[last].push(" …"); break }
+    }
+    lines
+}
+
+/// The whole name of the tab under the pointer, and the memory it takes, on a card below it.
+priv fn draw_card(mut v: ui.View<Msg>, a: App, told: Told) {
+    let waited = v.spring("told", if told.name.len() > 0 { 1.0 } else { 0.0 }, WAIT)
+    if told.name.len() == 0 || waited < 0.95 { return }
+    let lines = fold(mut v, told.name, CARD_W - 2.0 * CARD_PAD)
+    let top = lines.len().to_f32() * CARD_LINE + 2.0 * CARD_PAD
+    let foot = if a.takes > 0.0 { ROW + 4.0 } else { 0.0 }
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(std.num.max(std.num.min(told.left, v.width() - CARD_W - PAD), PAD), TOP) })
+    let look = v.style(ui.Style { bg: .Some(rgb(MUTED)), border: .Some(rgb(CLIP)), border_w: 1.0, radius: ROUND, clip_children: true, shadow_blur: 10.0, shadow_dy: 4.0, shadow_alpha: 0.3 })
+    v.col("told", ui.Box { h: .Fill, style: place }) { mut v =>
+        v.decorative()
+        v.col("card", ui.Box { w: .Fixed(CARD_W), h: .Fixed(top + foot), style: look }) { mut v =>
+            let named = v.style(ui.Style { pad: ui.Insets.all(CARD_PAD) })
+            v.col("name", ui.Box { h: .Fixed(top), style: named }) { mut v =>
+                // Darker than what is below it, inside the border, with corners only where the card has them.
+                bar(mut v, 1.0, 1.0, CARD_W - 2.0, top - 2.0, PANEL, ROUND - 1.0)
+                if foot > 0.0 { bar(mut v, 1.0, top - ROUND - 1.0, CARD_W - 2.0, ROUND + 1.0, PANEL, 0.0) }
+                let words = plain(mut v, 13.0, ui.FACE_SEMIBOLD, INK)
+                for i in 0..lines.len() { v.row("line${i}", ui.Box { h: .Fixed(CARD_LINE), align: .Center }) { mut v => v.text("words", lines[i], words) } }
+            }
+            if foot > 0.0 {
+                let sides = v.style(ui.Style { pad: inset(CARD_PAD, 0.0) })
+                v.row("memory", ui.Box { h: .Fixed(foot), align: .Center, gap: 8.0, style: sides }) { mut v =>
+                    draw_icon(mut v, .Gauge, 15.0, rgb(INK))
+                    v.text("words", "Memory usage: ${megabytes(a.takes)}", plain(mut v, 13.0, ui.FACE_REGULAR, INK))
+                }
+            }
         }
     }
 }

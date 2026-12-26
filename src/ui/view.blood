@@ -587,15 +587,30 @@ const SAVES: f32 = 64.0
 const ENDS_H: f32 = TOP - 2.0 * PAD
 const ENDS: f32 = CUTS + PAD + SAVES + PAD
 
-/// What is done to the film: trim it, and export it.
+/// How wide they are with the one for an update, when there is something newer.
+pub fn App.ends(a: App) -> f32 { if a.renewal.shows() { CUTS + PAD + ENDS } else { ENDS } }
+
+/// What is done to the film: trim it, and export it. Before that, the way to an update.
 priv fn draw_ends(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
-    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: v.width() - ENDS, top: PAD, right: PAD, bottom: 0.0 } })
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: v.width() - a.ends(), top: PAD, right: PAD, bottom: 0.0 } })
     let button = ui.Style { bg: .Some(rgb(MUTED)), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(0x4a4a4a)), color: .Some(rgb(INK)), radius: ROUND, opacity: if a.now.open { 1.0 } else { 0.4 } }
     let ready = a.now.open && !a.now.out.busy()
     let look = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), opacity: if ready { 1.0 } else { 0.4 }, ..button })
     let light: Option<ui.Color> = .Some(rgb(LIGHT))
     let bare = v.style(if a.trims && a.now.open { ui.Style { font: silent(), bg: light, hover_bg: .Some(rgb(LIT)), pressed_bg: .Some(rgb(PRESS)), ..button } } else { ui.Style { font: silent(), ..button } })
+    let always = v.style(ui.Style { font: silent(), opacity: 1.0, ..button })
     v.row("ends", ui.Box { h: .Fixed(PAD + ENDS_H), gap: PAD, style: place }) { mut v =>
+        if a.renewal.shows() {
+            let says = a.renewal.says()
+            if v.hover_within(v.scope_id().child("renew")) { hint = Hint { text: brief(says, 60), x: v.width() - a.ends() + CUTS / 2.0, y: 2.0 } }
+            v.stack("renew", ui.Box { w: .Fixed(CUTS), h: .Fixed(ENDS_H) }) { mut v =>
+                v.button_box("press", says, .Fill, .Fill, always, .Renew)
+                v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    if a.renewal.wanted || a.renewal.busy { ui.kit.spinner(mut v, "waits", 16.0, rgb(SOFT)) } else { draw_icon(mut v, if a.renewal.error.len() > 0 { .Wrong } else { .Renew }, 16.0, rgb(INK)) }
+                }
+            }
+        }
         if a.now.open && v.hover_within(v.scope_id().child("trim")) { hint = Hint { text: "Trim (T)", x: v.width() - ENDS + CUTS / 2.0, y: 2.0 } }
         v.stack("trim", ui.Box { w: .Fixed(CUTS), h: .Fixed(ENDS_H) }) { mut v =>
             v.button_box("press", "Trim", .Fill, .Fill, bare, .Trim)
@@ -1029,7 +1044,9 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             draw_bubble(mut v, a, std.num.clamp((a.now.state.head - a.now.state.from) / std.num.max(a.now.state.to - a.now.state.from, 0.001), 0.0, 1.0), false)
         }
         // Over a popup too, which is a part of its tab.
-        if !a.filled { draw_tabs(mut v, a) }
+        let told = Told {}
+        if !a.filled { draw_tabs(mut v, mut told, a) }
+        draw_card(mut v, a, told)
         draw_hint(mut v, hint)
         draw_drop(mut v, a)
     }
