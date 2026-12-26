@@ -70,7 +70,7 @@ pub fn Rules.put(mut r: Rules, ad: Ad, to: f64) {
     match ad { .Sponsor => r.sponsor = to, .Own => r.own = to, .Reminder => r.reminder = to, .Break => r.pause = to }
 }
 
-pub fn Settings.get(s: Settings, p: Pref) -> f64 { match p { .Lines => s.lines, .Fps => s.fps, .Trim => if s.trim { 1.0 } else { 0.0 }, .Words => if s.save_words { 1.0 } else { 0.0 }, .Of(ad) => s.ads.get(ad) } }
+pub fn Settings.get(s: Settings, p: Pref) -> f64 { match p { .Lines => s.lines, .Fps => s.fps, .Trim => on(s.trim), .Words => on(s.save_words), .Of(ad) => s.ads.get(ad) } }
 
 pub fn Settings.put(mut s: Settings, p: Pref, to: f64) { match p { .Lines => s.lines = to, .Fps => s.fps = to, .Trim => s.trim = to > 0.0, .Words => s.save_words = to > 0.0, .Of(ad) => s.ads.put(ad, to) } }
 
@@ -92,11 +92,9 @@ pub fn Pref.label(p: Pref, of: f64) -> str {
 
 /// What was kept in `file`, or the usual settings when there is nothing usable.
 pub fn Settings.load(file: str) -> Settings needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } => return Settings {}, std.Malformed { .. } => return Settings {} }
-    let s = std.json.decode<Settings>(text) catch { std.json.Bad { .. } => return Settings {} }
+    let s = std.json.decode<Settings>(std.sys.Fs.read_text(file) ?? "") ?? Settings {}
     if s.preview <= 0.0 || s.preview_fps < 0.0 || !(s.sound > 0.0 && s.sound <= 1.0) { return Settings {} }
-    for (p, _) in PREFS { if !p.values().contains(s.get(p)) { return Settings {} } }
-    for (ad, _, _, _) in ADS { if !Pref.Of(ad).values().contains(s.get(.Of(ad))) { return Settings {} } }
+    for side in [Page.Advanced, Page.Ads] { for p in side.prefs() { if !p.values().contains(s.get(p)) { return Settings {} } } }
     s
 }
 

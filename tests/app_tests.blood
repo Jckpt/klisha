@@ -14,10 +14,24 @@ priv const INFO: str = "{\"title\":\"A/B: test\",\"duration\":100.0,\"formats\":
 
 priv fn media() -> Media { Media.parse(INFO) catch { _ => Media {} } }
 
-priv fn opened(seconds: f64) -> State {
+priv fn opened(seconds: f64, source: Source) -> State {
     let s = State {}
-    let _ = step(mut s, .Open { seconds, title: "A/B: test?", source: HD })
+    let _ = step(mut s, .Open { seconds, title: "A/B: test?", source: source.clone() })
     s
+}
+
+/// The app with a film of 20 seconds.
+priv fn filmed() -> App { App { now: Tab { open: true, state: opened(20.0, HD) }, film: .Ready } }
+
+priv fn scene(a: App) -> (ui.Scene<Msg>, ui.FakeShell) {
+    let (w, shell) = (ui.Scene.open<Msg>(4096, 818.0, 499.0), ui.FakeShell {})
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    (move w, move shell)
+}
+
+priv fn send(mut a: App, mut w: ui.Scene<Msg>, mut shell: ui.FakeShell, e: ui.Input) {
+    w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
+    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
 }
 
 priv fn kinds(acts: Vec<Act>) -> str {
@@ -50,7 +64,7 @@ test "ffmpeg is told to copy both streams from the start of the clip" {
 }
 
 test "dragging keeps the handles in order and snaps" {
-    let s = opened(20.0)
+    let s = opened(20.0, HD)
     assert kinds(step(mut s, .Grab { at: 0.01, near: 0.02 })) == ""
     assert s.grip is .Some(.Start)
     assert kinds(step(mut s, .Pull { at: 0.5, near: 0.0 })) == "seek " && near(s.start, 10.0)
@@ -67,7 +81,7 @@ test "dragging keeps the handles in order and snaps" {
 }
 
 test "playing stops at the end of the cut, and goes on from there" {
-    let s = opened(100.0)
+    let s = opened(100.0, HD)
     s.start = 20.0
     s.end = 30.0
     s.head = 29.0
@@ -79,7 +93,7 @@ test "playing stops at the end of the cut, and goes on from there" {
 }
 
 test "setting the start past the end moves the cut" {
-    let s = opened(600.0)
+    let s = opened(600.0, HD)
     s.end = 30.0
     s.head = 100.0
     let _ = step(mut s, .StartHere)
@@ -90,7 +104,7 @@ test "setting the start past the end moves the cut" {
 }
 
 test "zooming keeps the place under the pointer and marks are never crowded" {
-    let s = opened(600.0)
+    let s = opened(600.0, HD)
     let _ = step(mut s, .Zoom { by: 0.5, near: .Some(0.25) })
     assert near(s.from, 75.0) && near(s.to, 375.0)
     for _ in 0..12 {
@@ -113,7 +127,7 @@ test "plans fit the limit and shrink the picture when they must" {
 }
 
 test "a file that came out too big is encoded again, then saved" {
-    let s = opened(20.0)
+    let s = opened(20.0, HD)
     let _ = step(mut s, .Pick(.Size))
     assert kinds(step(mut s, .Export)) == "take "
     let _ = step(mut s, .StartHere)
@@ -128,8 +142,7 @@ test "a file that came out too big is encoded again, then saved" {
 
 test "original copies, custom takes what the site has ready, and small files come from small versions" {
     let m = media()
-    let s = State {}
-    let _ = step(mut s, .Open { seconds: 100.0, title: "x", source: m.source })
+    let s = opened(100.0, m.source)
     assert s.planned() is .Some(p) && p.copy && s.version() is .None
     assert s.own()[0] == "2160p" && s.own()[2] == "AV1" && s.own()[3] == "8.8 Mbps"
     let _ = step(mut s, .Pick(.Custom))
@@ -145,8 +158,7 @@ test "original copies, custom takes what the site has ready, and small files com
 }
 
 test "every size on the slider can be made" {
-    let s = State {}
-    let _ = step(mut s, .Open { seconds: 100.0, title: "x", source: media().source })
+    let s = opened(100.0, media().source)
     let _ = step(mut s, .Pick(.Size))
     for i in 0..=20 {
         let _ = step(mut s, .Slide(i.to_f64() / 20.0))
@@ -164,18 +176,14 @@ test "errors of the programs are said as they are" {
 }
 
 test "the mouse drags the end of the clip on the real bar" {
-    let a = App { open: true, film: .Ready, trims: true }
-    a.act(.Open { seconds: 20.0, title: "Film", source: HD })
-    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
-    let shell = ui.FakeShell {}
-    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let a = App { trims: true, ..filmed() }
+    let (w, shell) = scene(a)
     // The pictures begin 66 points from the left and are 720 wide. The handle is beside them.
     for e in [ui.Input.Down { x: 791.0, y: 463.0 }, ui.Input.Move { x: 426.0, y: 463.0 }, ui.Input.Up { x: 426.0, y: 463.0 }] {
-        w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
-        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
-        if e is .Down { .. } { assert a.state.grip is .Some(.End) }
+        send(mut a, mut w, mut shell, e)
+        if e is .Down { .. } { assert a.now.state.grip is .Some(.End) }
     }
-    assert near(a.state.end, 10.0) && a.state.grip is .None
+    assert near(a.now.state.end, 10.0) && a.now.state.grip is .None
 }
 
 test "the film's own language wins over dubbing, in the preview and in every file" {
@@ -184,7 +192,7 @@ test "the film's own language wins over dubbing, in the preview and in every fil
 {\"format_id\":\"pl\",\"ext\":\"m4a\",\"protocol\":\"https\",\"vcodec\":\"none\",\"acodec\":\"mp4a.40.2\",\"abr\":129,\"language\":\"pl\",\"language_preference\":10,\"url\":\"https://x/pl\"},
 {\"format_id\":\"136\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1\",\"acodec\":\"none\",\"width\":1280,\"height\":720,\"tbr\":1200,\"url\":\"https://x/720\"},
 {\"format_id\":\"18\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1\",\"acodec\":\"mp4a.40.2\",\"width\":640,\"height\":360,\"tbr\":600,\"language\":\"en\",\"url\":\"https://x/360\"}]}"
-    let m = Media.parse(std.bytes.of_str(film))?
+    let m = Media.parse(film)?
     let p = m.preview(Settings {}) ?? Preview {}
     assert p.video == "https://x/720" && p.audio == "https://x/pl"
     assert m.picks.len() == 2
@@ -193,13 +201,11 @@ test "the film's own language wins over dubbing, in the preview and in every fil
 
 test "an export starts at the lines from the settings, or at the film's own when it has fewer" {
     for lines in [1080.0f64, 0.0] {
-        let s = State {}
-        let _ = step(mut s, .Open { seconds: 100.0, title: "Film", source: Source { width: 3840.0, height: 2160.0, fps: 30.0, kbps: 16_000.0 } })
+        let s = opened(100.0, Source { width: 3840.0, height: 2160.0, fps: 30.0, kbps: 16_000.0 })
         let _ = step(mut s, .Defaults { lines, fps: 60.0 })
         assert s.lines == lines && s.fps == 0.0
     }
-    let small = State {}
-    let _ = step(mut small, .Open { seconds: 100.0, title: "Film", source: Source { width: 1280.0, height: 720.0, fps: 60.0, kbps: 3_000.0 } })
+    let small = opened(100.0, Source { width: 1280.0, height: 720.0, fps: 60.0, kbps: 3_000.0 })
     let _ = step(mut small, .Defaults { lines: 1080.0, fps: 30.0 })
     assert small.lines == 0.0 && small.fps == 30.0
 }
@@ -242,8 +248,8 @@ test "the qualities are those of the film, with their pictures a second" {
     for (lines, fps, id) in [(1080.0f64, 0.0f64, "d"), (1080.0, 30.0, "e"), (1440.0, 60.0, "d"), (4320.0, 60.0, "a"), (240.0, 60.0, "f")] {
         assert m.look(Settings { preview: lines, preview_fps: fps }) is .Some(l) && m.streams[l.stream].id == id
     }
-    let a = App { open: true, media: m, settings: Settings { preview: 1080.0 }, page: .Some(.Quality) }
-    let looks = a.media.looks()
+    let a = App { now: Tab { open: true, media: m }, settings: Settings { preview: 1080.0 }, page: .Some(.Quality) }
+    let looks = a.now.media.looks()
     update(mut a, .Watch(looks[1]))
     assert !a.other && a.page is .Some(.Main) && a.settings.preview_fps == 60.0
     update(mut a, .Watch(looks[2]))
@@ -253,8 +259,7 @@ test "the qualities are those of the film, with their pictures a second" {
 test "what SponsorBlock marks is passed over while playing, and cut out of an export when asked" {
     let film = "{\"title\":\"x\",\"duration\":100.0,\"formats\":[{\"format_id\":\"18\",\"ext\":\"mp4\",\"protocol\":\"https\",\"vcodec\":\"avc1\",\"acodec\":\"mp4a.40.2\",\"width\":640,\"height\":360,\"tbr\":600,\"url\":\"https://x/360\"}],
 \"sponsorblock_chapters\":[{\"start_time\":35.0,\"end_time\":50.0,\"category\":\"selfpromo\"},{\"start_time\":20.0,\"end_time\":40.0,\"category\":\"sponsor\"},{\"start_time\":60.0,\"end_time\":70.0,\"category\":\"intro\"}]}"
-    let m = Media.parse(std.bytes.of_str(film))?
-    // In order, and none over another.
+    let m = Media.parse(film)?
     // Only sponsors at first. Those to pass over are in order, and none over another.
     assert m.skips(Settings {}) == [Skip { start: 20.0, end: 40.0, ad: .Sponsor, jump: true }]
     let wanted = Settings {}
@@ -262,8 +267,7 @@ test "what SponsorBlock marks is passed over while playing, and cut out of an ex
     wanted.put(.Of(.Break), SHOW)
     let list = m.skips(wanted)
     assert list == [Skip { start: 60.0, end: 70.0, ad: .Break }, Skip { start: 20.0, end: 40.0, ad: .Sponsor, jump: true }, Skip { start: 40.0, end: 50.0, ad: .Own, jump: true }]
-    let s = State {}
-    let _ = step(mut s, .Open { seconds: 100.0, title: "x", source: m.source })
+    let s = opened(100.0, m.source)
     let _ = step(mut s, .Skips { list: list.clone(), trim: false })
     let _ = step(mut s, .Tick { at: 19.9, playing: true })
     assert step(mut s, .Tick { at: 20.1, playing: true }) == [.Seek(50.0)]
@@ -295,7 +299,7 @@ test "what SponsorBlock marks is passed over while playing, and cut out of an ex
 
 test "a file on the disk is read as it lies there, turned when the phone was, and taken without the ways of the web" {
     let said = "{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"mjpeg\",\"width\":600,\"height\":600,\"disposition\":{\"attached_pic\":1}},{\"codec_type\":\"video\",\"codec_name\":\"hevc\",\"width\":1920,\"height\":1080,\"avg_frame_rate\":\"30000/1001\",\"bit_rate\":\"8000000\",\"side_data_list\":[{\"rotation\":-90}]},{\"codec_type\":\"audio\",\"codec_name\":\"pcm_s16le\",\"channels\":2}],\"format\":{\"duration\":\"12.5\",\"bit_rate\":\"8200000\"}}"
-    let m = Media.of_file(std.bytes.of_str(said), "/films/My trip.v2.MOV")?
+    let m = Media.of_file(said, "/films/My trip.v2.MOV")?
     assert m.title == "My trip.v2" && m.duration == 12.5 && m.source.audio
     assert m.source.width == 1080.0 && m.source.height == 1920.0 && near(m.source.fps, 29.97) && m.source.codec is .Some(.Hevc)
     assert m.preview(Settings {}) is .Some(p) && p.video == "/films/My trip.v2.MOV"
@@ -309,9 +313,7 @@ test "every tab can be reached and closed, however many there are" {
     for (n, at) in [(1u64, 0u64), (3, 1), (12, 11), (20, 0), (29, 28), (60, 30), (60, 59)] {
         let a = App { film: .Ready, at }
         for _ in 1..n { a.tabs.push(Tab {}) }
-        let w = ui.Scene.open<Msg>(4096, 818.0, 499.0)
-        let shell = ui.FakeShell {}
-        let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+        let (w, shell) = scene(a)
         let r = a.tab_row(818.0)
         let row = ui.Id.root().child("window").child("tabs")
         // The bar ends in the window, and a place in it is the tab that is drawn there.
@@ -324,8 +326,7 @@ test "every tab can be reached and closed, however many there are" {
         // The cross of the open one.
         let x = r.left(at) + (if r.on < 70.0 { r.on / 2.0 } else { r.on - 16.0 })
         for e in [ui.Input.Move { x, y: 20.0 }, ui.Input.Down { x, y: 20.0 }, ui.Input.Up { x, y: 20.0 }] {
-            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
-            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+            send(mut a, mut w, mut shell, e)
         }
         assert a.moves == [Move.Shut(at)]
     }
@@ -336,7 +337,7 @@ test "a time that is looked for has hundredths" {
 }
 
 test "coloured tabs get a ground until a while after, also one that was closed" {
-    let a = App { id: 7, saved: true, green: true, tabs: [Tab { work: Work { tab: 8 } }] }
+    let a = App { id: 7, now: Tab { saved: true, green: true }, tabs: [Tab { work: Work { tab: 8 } }] }
     let hand = Spot { x: 150.0, y: 20.0, wide: 818.0 }
     a.wear(1_000_000_000)
     assert a.coats(hand) == [Coat { tab: 7, left: 84.0, wide: 212.0, look: .Saved { green: true }, ground: 0x212121 }]
@@ -360,38 +361,78 @@ test "a cookie goes back to its site without the quotes that yt-dlp puts round i
 }
 
 test "at its end the film starts over without a sign, also when it is shorter than its site says" {
-    let a = App { open: true, film: .Ready }
-    a.act(.Open { seconds: 20.0, title: "Film", source: HD })
+    let a = filmed()
     a.act(.Toggle)
     a.act(.Tick { at: 19.3, playing: true })
-    assert !a.state.at_end()
+    assert !a.now.state.at_end()
     a.act(.Tick { at: 19.4, playing: false })
-    assert a.state.at_end()
+    assert a.now.state.at_end()
     update(mut a, .Press { space: false })
     update(mut a, .Lift { over: true })
     a.tap_once()
-    assert a.state.playing && a.state.head == 0.0 && !a.sign && !a.state.at_end()
+    assert a.now.state.playing && a.now.state.head == 0.0 && !a.sign && !a.now.state.at_end()
 }
 
 test "two presses on the film fill the screen and never stop it" {
-    let a = App { open: true, film: .Ready }
-    a.act(.Open { seconds: 20.0, title: "Film", source: HD })
+    let a = filmed()
     a.act(.Toggle)
-    let w = ui.Scene.open<Msg>(1024, 818.0, 499.0)
-    let shell = ui.FakeShell {}
-    let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    let (w, shell) = scene(a)
     for i in 0..2 {
         for e in [ui.Input.Down { x: 400.0, y: 200.0 }, ui.Input.Up { x: 400.0, y: 200.0 }] {
-            w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => update(mut a, move m); c })
-            let _ = w.step_with(a, mut shell, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+            send(mut a, mut w, mut shell, e)
         }
-        assert a.full == (i == 1) && a.state.playing
+        assert a.flip == (i == 1) && a.now.state.playing
     }
     assert a.tap is .None
     // Where the second one was slow, the first is undone.
     a.tap_once()
-    assert !a.state.playing
+    assert !a.now.state.playing
+    a.flip = false
     update(mut a, .Twice)
-    assert !a.full && a.state.playing
+    assert a.flip && a.now.state.playing
     assert !a.sign && a.press is .None
+}
+
+test "the arrows go five seconds back and forth" {
+    let a = filmed()
+    let (w, shell) = scene(a)
+    for (key, at) in [(ui.KeyIn.Right, 5.0f64), (ui.KeyIn.Right, 10.0), (ui.KeyIn.Left, 5.0), (ui.KeyIn.Left, 0.0), (ui.KeyIn.Left, 0.0)] {
+        send(mut a, mut w, mut shell, .Key { key, mods: ui.Mods {} })
+        assert near(a.now.state.head, at)
+    }
+}
+
+test "what lies on the film stays while the pointer is on it, or something is open" {
+    let a = filmed()
+    let film = Spot { x: 400.0, y: 200.0, wide: 818.0, tall: 499.0 }
+    let button = Spot { y: 460.0, ..film }
+    assert !a.in_use(film) && a.in_use(button) && !a.in_use(Spot { x: -50.0, ..button })
+    // The bar to trim on is lower.
+    let line = Spot { y: 430.0, ..film }
+    assert a.in_use(line)
+    a.trims = true
+    assert !a.in_use(line) && a.in_use(button)
+    a.trims = false
+    update(mut a, .Settings(.Some(.Main)))
+    assert a.in_use(film)
+    update(mut a, .Leave)
+    assert !a.in_use(film)
+    update(mut a, .Loud { to: 0.5, held: true })
+    assert a.in_use(film)
+    update(mut a, .Loud { to: 0.5, held: false })
+    update(mut a, .Do(.Prepare))
+    assert a.in_use(film)
+    update(mut a, .Do(.Back))
+    a.filled = true
+    assert !a.in_use(line) && a.in_use(Spot { y: 490.0, ..film })
+}
+
+test "the player waits for the later of the picture and its sound" {
+    let m = media()
+    let .Some(look) = m.look(Settings {}) else { assert false; return }
+    let first = m.preview(Settings {}) ?? Preview {}
+    assert first.ready_at == 0.0
+    m.streams[look.stream].ready_at = 100.0
+    // A second to spare.
+    assert m.preview(Settings {}) is .Some(p) && p.ready_at == 101.0
 }

@@ -33,7 +33,7 @@ test "what was heard comes word by word, moves up, and is a line at a time in a 
     let looks: [(f64, str, f64); 6] = [(0.2, "one", 0.0), (0.6, "one two", 0.0), (2.0, "one two|three", 1.0), (3.0, "one two|three", 0.0), (4.1, "one two|three|four", 0.125), (5.0, "three|four", 0.0)]
     for (t, rows, below) in looks {
         let (said, left) = showing(all, t)
-        assert std.text.join(said, "|") == rows && std.f64.abs(left - below) < 0.001
+        assert std.text.join(said, "|") == rows && near(left, below)
     }
     let (none, _) = showing(all, 9.0)
     assert none.len() == 0
@@ -47,8 +47,7 @@ test "a long line is broken between words" {
 test "the chapters come from the site and from a file, and handles stop at them" {
     let m = Media.of_file(std.bytes.of_str("{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1920,\"height\":1080}],\"format\":{\"duration\":\"100\",\"bit_rate\":\"8200000\"},\"chapters\":[{\"start_time\":\"0.000000\",\"tags\":{\"title\":\"In\"}},{\"start_time\":\"33.700000\",\"tags\":{\"title\":\"Out\"}}]}"), "/a.mkv")?
     assert m.source.chapter(10.0) == "In" && m.source.chapter(33.7) == "Out"
-    let s = State {}
-    let _ = step(mut s, .Open { seconds: 100.0, title: "Film", source: m.source })
+    let s = opened(100.0, m.source)
     let _ = step(mut s, .Grab { at: 0.0, near: 0.01 })
     let _ = step(mut s, .Pull { at: 0.334, near: 0.01 })
     assert s.start == 33.7 && s.snapped

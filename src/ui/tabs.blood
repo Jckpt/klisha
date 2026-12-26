@@ -1,0 +1,271 @@
+/// The tabs along the top: their places, their names and signs, and what their exports do.
+namespace klisha
+
+/// What the export of a tab does, with how much of it is done, from 0 to 1.
+@derive(Copy, Eq, Show)
+pub enum Doing { Nothing, Exports(f64), Saved { green: bool }, Failed(f64) }
+
+pub fn Tab.doing(t: Tab) -> Doing {
+    if t.out.busy() { .Exports(t.out.progress()) } else if t.out.error.len() > 0 { .Failed(t.out.reached) } else if t.saved { .Saved { green: t.green } } else { .Nothing }
+}
+
+/// What a tab says of itself: its name, its sign, and its export. That it still opens is said on the place of the film.
+pub fn Tab.face(t: Tab) -> (str, Badge, Doing) {
+    if !t.open && !t.looking && !t.load { return ("New tab", .Icon(.Plus), .Nothing) }
+    let name = if t.open { t.state.name.clone() } else { t.glance.name.clone() }
+    if name.len() == 0 { name = if is_file(t.url) { file_title(t.url) } else { t.url.replace("https://", "").replace("http://", "").replace("www.", "") } }
+    (name, badge_of(t.url), t.doing())
+}
+
+/// The sign of a tab: an icon, or that of the site its film is from.
+@derive(Eq, Show)
+pub enum Badge { Icon(Icon), YouTube, Site(str) }
+
+pub fn badge_of(url: str) -> Badge {
+    if is_file(url) { return .Icon(.Film) }
+    let parts = url.split("/")
+    if parts.len() < 3 { return .Icon(.Page) }
+    let site = parts[2].clone()
+    if site == "youtu.be" || site.ends_with("youtube.com") { .YouTube } else { .Site(site) }
+}
+
+pub fn App.sign_of(a: App, site: str) -> Option<ui.ImageId> {
+    for (name, image) in a.signs { if name == site { return .Some(image) } }
+    .None
+}
+
+const TAB_W: f32 = 212.0
+const TAB_H: f32 = 30.0
+/// Where the tabs begin, after the window's own buttons.
+const TABS: f32 = 84.0
+
+const TAB_GAP: f32 = 4.0
+
+/// How the tabs lie in the bar: `shown` of them from `first` on, `w` wide each, and the open one `on` wide.
+pub struct TabRow { pub first: u64, pub shown: u64, pub w: f32, pub on: f32, pub open: u64 }
+
+/// They get narrower when there are many, but the open one always has room for its cross. When not even their signs fit,
+/// only those around the open one show.
+pub fn App.tab_row(a: App, wide: f32) -> TabRow { a.row_for(wide, a.many()) }
+
+/// How many tabs there is room for.
+priv fn App.many(a: App) -> f32 { (a.tabs.len() + 1).to_f32() / a.kept }
+
+/// The tab at `i` is about to be closed by the pointer: the others keep their width, and after the last one, their end.
+pub fn App.keep(mut a: App, wide: f32, i: u64) {
+    if i < a.tabs.len() && a.tab_row(wide).w < TAB_W { a.kept *= a.tabs.len().to_f32() / (a.tabs.len() + 1).to_f32() }
+}
+
+/// What is left of the bar at least, for the window to be taken by.
+const FREE: f32 = 40.0
+
+/// The row while there is room for `many`, which is not a whole number while one opens or closes.
+priv fn App.row_for(a: App, wide: f32, many: f32) -> TabRow {
+    let all = a.tabs.len() + 1
+    let room = wide - TABS - ROW - ENDS - FREE
+    let same = room / many - TAB_GAP
+    if same >= 36.0 || all == 1 { return TabRow { first: 0, shown: all, w: std.num.min(same, TAB_W), on: std.num.min(same, TAB_W), open: a.at } }
+    let rest = room - 36.0 - TAB_GAP
+    let w = std.num.max(rest / (many - 1.0) - TAB_GAP, 18.0)
+    let shown = std.num.min((rest / (w + TAB_GAP) + 0.01).to_u64() + 1, all)
+    let first = std.num.min(if a.at > shown / 2 { a.at - shown / 2 } else { 0 }, all - shown)
+    TabRow { first, shown, w, on: 36.0, open: a.at }
+}
+
+/// Where a tab begins, or the end of the last one.
+pub fn TabRow.left(r: TabRow, i: u64) -> f32 { TABS + (i - r.first).to_f32() * (r.w + TAB_GAP) + if i > r.open { r.on - r.w } else { 0.0 } }
+
+/// Whether the pointer is still at the tabs: a little below and beside them it is.
+pub fn TabRow.near(r: TabRow, x: f32, y: f32) -> bool { x >= 0.0 && x < r.left(r.first + r.shown) + 60.0 && y >= 0.0 && y < 4.0 + ROW + 40.0 }
+
+/// The tab at a place of the window. The gap after it counts too.
+pub fn TabRow.at(r: TabRow, x: f32, y: f32) -> Option<u64> {
+    if y < 4.0 || y > 4.0 + ROW { return .None }
+    for i in r.first..r.first + r.shown { if x >= r.left(i) && x < r.left(i + 1) { return .Some(i) } }
+    .None
+}
+
+/// A tab opens from nothing and closes to nothing, and the others make room meanwhile, as in a browser.
+priv const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
+
+/// The tabs, in the Mac's bar. Beside them the window can be taken and moved.
+priv fn draw_tabs(mut v: ui.View<Msg>, a: App) {
+    let r = a.row_for(v.width(), v.spring("many", a.many(), SLIDE))
+    let end = r.first + r.shown
+    // Each of these goes up by one with every tab that opens or closes, and how far it is in between is how far that tab is.
+    let (born, shut) = (v.spring("born", a.born.to_f32(), SLIDE), v.spring("closed", a.shut.to_f32(), SLIDE))
+    // When not all of them fit, they come and go at once.
+    let whole = r.shown < a.tabs.len() + 1
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(TABS, 4.0) })
+    v.row("tabs", ui.Box { h: .Fixed(4.0 + ROW), align: .Center, style: place }) { mut v =>
+        let lit: Option<u64> = .None
+        for i in r.first..end { if v.hover_within(v.scope_id().child("tab${i}")) { lit = .Some(i) } }
+        let x = TABS
+        for i in r.first..=end {
+            for g in a.gone {
+                let part = 1.0 - std.num.clamp(shut - (g.n - 1).to_f32(), 0.0, 1.0)
+                if whole || g.at != i || part <= 0.0 { continue }
+                draw_tab(mut v, a, "gone${g.n}", g.id, .None, r.w, part, false, g.face)
+                v.spacer("after${g.n}", .Fixed(TAB_GAP * part), .Fixed(TAB_H))
+                x += (r.w + TAB_GAP) * part
+            }
+            if i == end { break }
+            let k = a.slot(i)
+            let on = i == a.at
+            let id = a.look_at(i).0
+            let part = if whole { 1.0 } else { std.num.clamp(born - id.to_f32() + 1.0, 0.0, 1.0) }
+            let w = if on { r.on } else { r.w }
+            draw_tab(mut v, a, "tab${i}", id, .Some(i), w, part, on, if on { a.now.face() } else { a.tabs[k].face() })
+            x += (w + TAB_GAP) * part
+            // A line between two that have no ground of their own.
+            let bare = i + 1 < end && i != a.at && i + 1 != a.at && lit != .Some(i) && lit != .Some(i + 1) && !a.is_green(i) && !a.is_green(i + 1)
+            let line = v.style(ui.Style { bg: .Some(if bare { rgb(EDGE) } else { ui.Color.clear() }) })
+            v.row("gap${i}", ui.Box { w: .Fixed(TAB_GAP * part), h: .Fixed(TAB_H), align: .Center, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: line }) }
+        }
+        // The plus says enough, so it has no hint.
+        tool_on(mut v, mut Hint {}, x + TAB_H / 2.0, 4.0, "new", "New tab", .Plus, .Tab(.New), ui.Color.clear(), rgb(MUTED), 8.0, TAB_H)
+    }
+}
+
+priv fn draw_badge(mut v: ui.View<Msg>, a: App, badge: Badge) {
+    match badge {
+        .Icon(x) => draw_icon(mut v, x, 15.0, rgb(SOFT))
+        .YouTube => draw_youtube(mut v)
+        .Site(site) => if a.sign_of(site) is .Some(image) { v.image("site", ui.Size { w: 16.0, h: 16.0 }, image) } else { draw_icon(mut v, .Page, 15.0, rgb(SOFT)) }
+    }
+}
+
+/// What the tab at `i` is, and what its export does.
+pub fn App.look_at(a: App, i: u64) -> (u64, Doing) {
+    if i == a.at { return (a.id, a.now.doing()) }
+    let k = a.slot(i)
+    (a.tabs[k].work.tab, a.tabs[k].doing())
+}
+
+/// Notes which tabs are coloured `now`. One that was goes on being drawn by `coat.m` until the colour has fallen apart, and a
+/// little longer under its own ground, so that there is no moment without one.
+pub fn App.wear(mut a: App, now: u64) {
+    for i in 0..=a.tabs.len() {
+        let (tab, look) = a.look_at(i)
+        if !look.colours() { continue }
+        let known = false
+        for w in mut a.worn { if w.tab == tab { w.last = now; known = true } }
+        if !known { a.worn.push(Worn { tab, last: now }) }
+    }
+    for w in mut a.worn { w.bare = now - w.last < 600_000_000 }
+    a.worn.retain { w => now - w.last < 1_000_000_000 }
+}
+
+pub fn Doing.colours(d: Doing) -> bool { d is .Exports(_) | .Failed(_) | .Saved { green: true } }
+
+/// Whether the ground of a tab is left to `coat.m`.
+pub fn App.is_bare(a: App, tab: u64) -> bool {
+    for w in a.worn { if w.tab == tab { return w.bare } }
+    false
+}
+
+/// The grounds `coat.m` is to draw, with the pointer at `hand`.
+pub fn App.coats(a: App, hand: Spot) -> Vec<Coat> {
+    let list: Vec<Coat> = []
+    if a.filled { return list }
+    let r = a.tab_row(hand.wide)
+    let over = r.at(hand.x, hand.y)
+    for w in a.worn {
+        let there = false
+        for i in 0..=a.tabs.len() {
+            let (tab, look) = a.look_at(i)
+            if tab != w.tab { continue }
+            there = true
+            if i < r.first || i >= r.first + r.shown { continue }
+            let on = i == a.at
+            list.push(Coat { tab, left: r.left(i), wide: if on { r.on } else { r.w }, look, ground: ground(on, over == .Some(i)) })
+        }
+        if !there { list.push(Coat { tab: w.tab, left: -1.0, wide: 0.0, look: .Nothing, ground: BACK }) }
+    }
+    list
+}
+
+/// Another number with every tab that opens or closes, which the others make room for. 0 where they come and go at once.
+pub fn App.beat(a: App, wide: f32) -> f64 { if a.tab_row(wide).shown < a.tabs.len() + 1 { 0.0 } else { (a.born + a.shut).to_f64() * 1000.0 + a.many().to_f64() } }
+
+priv fn ground(on: bool, over: bool) -> u32 { if on { 0x212121 } else if over { PANEL } else { BACK } }
+
+/// The name of a tab. A long one fades out, whatever is behind it: its end is cut into slices, each fainter than the one before.
+priv fn draw_name(mut v: ui.View<Msg>, name: str, w: f32, hex: u32) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let slices: u64 = 8
+    let whole = std.num.max(w - 24.0, 0.0)
+    let slice = (w - whole) / slices.to_f32()
+    v.row("name", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        for i in 0..=slices {
+            let (x, wide) = if i == 0 { (0.0f32, whole) } else { (whole + (i - 1).to_f32() * slice, slice) }
+            let alpha = 1.0 - i.to_f32() / (slices + 1).to_f32()
+            v.stack("${i}", ui.Box { w: .Fixed(wide), h: .Fill, style: clip }) { mut v =>
+                let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(-x, 0.0, 2000.0, 17.0), color: ui.Color.from_rgb(hex, alpha), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Left), pin_y: .Center })
+            }
+        }
+    }
+}
+
+/// A small button in a tab, `left` from its side.
+priv fn tab_button(mut v: ui.View<Msg>, key: str, label: str, icon: Icon, left: f32, green: bool, ink: u32, move msg: Msg) {
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(left, 5.0) })
+    v.col(key, ui.Box { h: .Fill, style: place }) { mut v =>
+        v.stack("button", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+            let lit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if green { ui.Color.from_rgb(0xffffff, 0.18) } else { rgb(HOVER) }), radius: 5.0, font: silent() })
+            v.button_box("press", label, .Fill, .Fill, lit, move msg)
+            v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); draw_icon(mut v, icon, 14.0, rgb(ink)) }
+        }
+    }
+}
+
+/// The tab at `i`, or one that closes, of which only a `part` is there.
+priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>, whole: f32, part: f32, on: bool, face: (str, Badge, Doing)) {
+    let (name, badge, doing) = face
+    let w = whole * part
+    let over = i is .Some(_) && v.hover_within(v.scope_id().child(key))
+    let bare = a.is_bare(id)
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(TAB_H) }) { mut v =>
+        let look = v.style(ui.Style { bg: .Some(if bare { ui.Color.clear() } else { rgb(ground(on, over)) }), radius: 8.0, font: silent() })
+        if i is .Some(i) { v.button_box("press", name, .Fill, .Fill, look, .Tab(.Go(i))) }
+        if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        // The narrow ones have only their sign, and the open one only its cross.
+        let rest: f32 = 17.0 + 8.0 + 8.0 + 28.0
+        let small = whole - rest <= 8.0
+        // While it exports, how far it is stands in the place of the cross, until the pointer comes for that.
+        let counted: Option<f64> = if doing is .Exports(done) && !over && whole >= rest + 20.0 { .Some(done) } else { .None }
+        let words = std.num.max(w - rest - (if counted is .Some(_) { 18.0 } else { 0.0 }), 0.0)
+        let green = doing == .Saved { green: true }
+        let leads = doing is .Saved { .. } && i is .Some(_) && !small && w >= 32.0
+        let sides = v.style(ui.Style { clip_children: true, pad: inset(if small { std.num.max((w - 17.0) / 2.0, 0.0) } else { 9.0 }, 0.0) })
+        v.row("over", ui.Box { h: .Fill, align: .Center, gap: 8.0, style: sides }) { mut v =>
+            v.decorative()
+            v.row("sign", ui.Box { w: .Fixed(17.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                if small && on { return }
+                match doing {
+                    .Saved { .. } => { if !leads { draw_icon(mut v, .Leave, 14.0, rgb(INK)) } }
+                    .Failed(_) => draw_icon(mut v, .Wrong, 15.0, rgb(RED))
+                    _ => draw_badge(mut v, a, badge)
+                }
+            }
+            if !small && words > 0.0 {
+                draw_name(mut v, name, words, if on || doing.colours() { INK } else { SOFT })
+            }
+        }
+        // It leads to the file.
+        if leads && i is .Some(i) {
+            tab_button(mut v, "done", "Show in Finder", .Leave, 7.5, green, INK, .Reveal(i))
+        }
+        if counted is .Some(done) {
+            let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(std.num.max(w - 49.0, 0.0), 0.0) })
+            v.row("counted", ui.Box { h: .Fill, align: .Center, style: place }) { mut v =>
+                let font = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Right), color: .Some(rgb(if on { INK } else { 0xc8c8c8 })) })
+                v.row("room", ui.Box { w: .Fixed(40.0), justify: .End }) { mut v => v.text("part", "${(done * 100.0).to_u64()}%", font) }
+            }
+        }
+        // Not before there is room for it beside the sign.
+        if counted is .None && i is .Some(i) && w >= (if small { 20.0 } else { 52.0 }) && (on || (over && !small)) {
+            tab_button(mut v, "shut", "Close tab (⌘W)", .Close, if small { (w - 20.0) / 2.0 } else { w - 26.0 }, green, if on || green { INK } else { SOFT }, .Tab(.Shut(i)))
+        }
+    }
+}

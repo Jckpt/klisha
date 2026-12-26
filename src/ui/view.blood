@@ -10,6 +10,9 @@ const GAP: f32 = 12.0
 /// The Mac's own bar is 40 points high. Its three buttons are there, the tabs beside them, and what is done to the film at its end.
 const TOP: f32 = 40.0
 const ROW: f32 = 32.0
+/// A line of a popup or a menu, and the list that opens in one.
+const MENU_ROW: f32 = 34.0
+const LIST_W: f32 = 180.0
 const EXPORT_W: f32 = 576.0
 const EXPORT_H: f32 = 240.0
 
@@ -21,16 +24,33 @@ priv const EDGE: u32 = 0x2e2e2e
 priv const MARK: u32 = 0x6b6b6b
 priv const CLIP: u32 = 0x3a3a3a
 priv const LIGHT: u32 = 0xe5e5e5
+/// The light button under the pointer, and pressed.
+priv const LIT: u32 = 0xcfcfcf
+priv const PRESS: u32 = 0xbdbdbd
+/// The ground of menus and fields, of a bubble on the film, and of what is under the pointer.
+priv const PANEL: u32 = 0x171717
+priv const DARK: u32 = 0x1f1f1f
+priv const HOVER: u32 = 0x3d3d3d
+priv const RED: u32 = 0xff6467
+const BLUE: u32 = 0x3b82f6
 
 priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+/// The space before something, from the left and from the top.
+priv fn inset(left: f32, top: f32) -> ui.Insets { ui.Insets { left, top, right: 0.0, bottom: 0.0 } }
+
+/// For a button whose label is only heard, by VoiceOver.
+priv fn silent() -> ui.Font { ui.Font.sized(0.0, ui.FACE_REGULAR) }
 
 priv fn plain(mut v: ui.View<Msg>, size: f32, face: u8, hex: u32) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(hex)) })
 }
 
-priv fn bar(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, hex: u32, radius: f32) {
-    if w > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgb(hex), radius }) }
+priv fn paint(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, radius: f32) {
+    if w > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink, radius }) }
 }
+
+priv fn bar(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, hex: u32, radius: f32) { paint(mut v, x, y, w, h, rgb(hex), radius) }
 
 /// The marked parts between `low` and `high`, on a line `w` wide that shows the film from `from` to `to`.
 priv fn ads(mut v: ui.View<Msg>, s: State, from: f64, to: f64, low: f64, high: f64, y: f32, w: f32, h: f32, alpha: f32) {
@@ -39,7 +59,7 @@ priv fn ads(mut v: ui.View<Msg>, s: State, from: f64, to: f64, low: f64, high: f
         let (first, last) = (std.num.max(k.start, std.num.max(low, from)), std.num.min(k.end, std.num.min(high, to)))
         if last <= first { continue }
         let (a, b) = (((first - from) / span).to_f32() * w, ((last - from) / span).to_f32() * w)
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, y, std.num.max(b - a, 2.0), h), fill: ui.Color.from_rgb(ADS[k.ad.place()].3, alpha), radius: 0.0 })
+        paint(mut v, a, y, std.num.max(b - a, 2.0), h, ui.Color.from_rgb(ADS[k.ad.place()].3, alpha), 0.0)
     }
 }
 
@@ -56,10 +76,10 @@ priv fn words(mut v: ui.View<Msg>, text: str, x: f32, y: f32, size: f32) {
 /// A button with words. The solid one is what the screen is for.
 priv fn push(mut v: ui.View<Msg>, key: str, label: str, w: f32, solid: bool, enabled: bool, move msg: Msg) {
     // A light button that is off gets a colour of its own: its dark words would not be seen through it.
-    let light: u32 = if enabled { 0xe5e5e5 } else { 0x595959 }
+    let light: u32 = if enabled { LIGHT } else { 0x595959 }
     let style = v.style(ui.Style {
-        bg: .Some(rgb(if solid { light } else { 0x171717 })), hover_bg: .Some(rgb(if solid { 0xcfcfcf } else { MUTED })), pressed_bg: .Some(rgb(if solid { 0xbdbdbd } else { EDGE }))
-        color: .Some(rgb(if solid { 0x171717 } else { INK })), border: .Some(rgb(if solid { light } else { EDGE })), border_w: 1.0
+        bg: .Some(rgb(if solid { light } else { PANEL })), hover_bg: .Some(rgb(if solid { LIT } else { MUTED })), pressed_bg: .Some(rgb(if solid { PRESS } else { EDGE }))
+        color: .Some(rgb(if solid { PANEL } else { INK })), border: .Some(rgb(if solid { light } else { EDGE })), border_w: 1.0
         font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), radius: 6.0, opacity: if enabled || solid { 1.0 } else { 0.4 }
     })
     v.button_box(key, label, .Fixed(w), .Fixed(ROW), style, move msg)
@@ -96,7 +116,7 @@ priv fn draw_hint(mut v: ui.View<Msg>, h: Hint) {
     let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left, top: if below { h.y + ROW + 3.0 } else { h.y - 36.0 }, right: 0.0, bottom: 0.0 } })
     let look = v.style(ui.Style { bg: .Some(rgb(0xffffff)), radius: 6.0, pad: ui.Insets.xy(9.0, 6.0), shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.35 })
     let words = plain(mut v, 13.0, ui.FACE_SEMIBOLD, 0x0e0e10)
-    let to_middle = v.style(ui.Style { pad: ui.Insets { left: h.x - left - 6.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+    let to_middle = v.style(ui.Style { pad: inset(h.x - left - 6.0, 0.0) })
     v.col("hint", ui.Box { h: .Fill, style: place }) { mut v =>
         v.decorative()
         if below { tail(mut v, to_middle, true, 0xffffff) }
@@ -123,25 +143,28 @@ priv fn waits(mut v: ui.View<Msg>) { ui.kit.spinner(mut v, "waits", 32.0, rgb(SO
 priv const WAIT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.45, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.1, bounce: 0.0 } }
 
 /// A button with a picture, its middle at `x` and its top at `y` in the window. While the pointer is over it, `hint` says what it does.
-priv fn tool(mut v: ui.View<Msg>, mut hint: Hint, x: f32, y: f32, key: str, label: str, icon: Icon, enabled: bool, move msg: Msg) {
-    tool_on(mut v, mut hint, x, y, key, label, icon, enabled, move msg, rgb(BACK), rgb(MUTED), 6.0)
-}
-
-/// The same over the film.
-priv fn tool_on(mut v: ui.View<Msg>, mut hint: Hint, x: f32, y: f32, key: str, label: str, icon: Icon, enabled: bool, move msg: Msg, ground: ui.Color, lit: ui.Color, radius: f32, size: f32 = ROW, ink: u32 = INK) {
+priv fn tool_on(mut v: ui.View<Msg>, mut hint: Hint, x: f32, y: f32, key: str, label: str, icon: Icon, move msg: Msg, ground: ui.Color, lit: ui.Color, radius: f32, size: f32 = ROW) {
     let id = v.scope_id().child(key)
     if v.hover_within(id) { hint = Hint { text: label.clone(), x, y } }
     v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
-        let style = v.style(ui.Style { bg: .Some(ground), hover_bg: .Some(lit), pressed_bg: .Some(lit), radius, font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
+        let style = v.style(ui.Style { bg: .Some(ground), hover_bg: .Some(lit), pressed_bg: .Some(lit), radius, font: silent() })
         v.button_box("press", label, .Fill, .Fill, style, move msg)
-        if !enabled { v.describe(ui.DISABLED, "") }
         let over = v.style(ui.Style { pad: ui.Insets.all((size - 20.0) / 2.0) })
         v.col("over", ui.Box { h: .Fill, style: over }) { mut v =>
             v.decorative()
-            // Not seen through: its lines lie over each other.
-            draw_icon(mut v, icon, 20.0, rgb(if enabled { ink } else { 0x6a6a6a }))
+            draw_icon(mut v, icon, 20.0, rgb(INK))
         }
     }
+}
+
+/// A round one on the film.
+priv fn tool_over(mut v: ui.View<Msg>, mut hint: Hint, x: f32, y: f32, key: str, label: str, icon: Icon, move msg: Msg) {
+    tool_on(mut v, mut hint, x, y, key, label, icon, move msg, ui.Color.clear(), ui.Color.from_rgb(0xffffff, 0.04), ROW / 2.0)
+}
+
+/// The cross of a popup `w` wide and `h` high.
+priv fn cross(mut v: ui.View<Msg>, mut hint: Hint, w: f32, h: f32) {
+    tool_on(mut v, mut hint, v.width() / 2.0 + w / 2.0 - ROW / 2.0, v.height() / 2.0 - h / 2.0, "close", "Close (Esc)", .Close, .Leave, rgb(BACK), rgb(MUTED), 6.0)
 }
 
 /// How much of the film its line and buttons cover.
@@ -159,7 +182,7 @@ priv fn draw_sound(mut v: ui.View<Msg>, mut hint: Hint, a: App, x: f32, y: f32) 
     let open = std.num.clamp(v.spring("volume", if over { 1.0 } else { 0.0 }, FADE), 0.0, 1.0)
     v.row("sound", ui.Box { w: .Fixed(ROW + TRACK + 20.0), h: .Fixed(ROW) }) { mut v =>
         // The picture says enough, so it has no hint.
-        tool_on(mut v, mut Hint {}, x, y, "mute", if a.settings.muted { "Sound on" } else { "Sound off" }, if a.settings.muted { .Muted } else { .Sound }, true, .Mute, ui.Color.clear(), ui.Color.from_rgb(0xffffff, 0.04), ROW / 2.0)
+        tool_over(mut v, mut Hint {}, x, y, "mute", if a.settings.muted { "Sound on" } else { "Sound off" }, if a.settings.muted { .Muted } else { .Sound }, .Mute)
         let at = a.volume().to_f32() * TRACK
         if a.louder { hint = Hint { text: "${whole(a.volume() * 100.0)}%", x: x + ROW / 2.0 + 10.0 + at, y: y + 6.0, at_once: true } }
         // Its place is there even when it does not show, so that the pointer finds it.
@@ -179,18 +202,18 @@ priv fn draw_sound(mut v: ui.View<Msg>, mut hint: Hint, a: App, x: f32, y: f32) 
 /// What lies on the film: the bar to trim on, or as far as it is `shown` the line of the film with its buttons.
 priv fn draw_over(mut v: ui.View<Msg>, mut hint: Hint, a: App, shown: f32, round: f32) {
     let place = v.style(ui.Style { overlay: true, blocks_input: false, opacity: if a.trimming() { 1.0 } else { shown } })
-    let bad = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(0xff6467)), bg: .Some(ui.Color.from_rgb(0x000000, 0.6)), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let bad = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(RED)), bg: .Some(ui.Color.from_rgb(0x000000, 0.6)), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0) })
     let top = v.style(ui.Style { pad: ui.Insets.all(PAD) })
     if shown <= 0.01 && !a.trimming() { return }
     v.col("place", ui.Box { h: .Fill, style: place }) { mut v =>
-        if a.state.error.len() > 0 { v.col("said", ui.Box { align: .Center, style: top }) { mut v => v.text("wrong", brief(a.state.error, 110), bad) } }
+        if a.now.state.error.len() > 0 { v.col("said", ui.Box { align: .Center, style: top }) { mut v => v.text("wrong", brief(a.now.state.error, 110), bad) } }
         v.space()
         if a.trimming() { draw_trim(mut v, mut hint, a) } else { draw_controls(mut v, mut hint, a, round) }
     }
 }
 
 priv fn cog(mut v: ui.View<Msg>, mut hint: Hint, x: f32, y: f32, opens: Option<Page>) {
-    tool_on(mut v, mut hint, x, y, "cog", "Settings", .Settings, true, .Settings(opens), ui.Color.clear(), ui.Color.from_rgb(0xffffff, 0.04), ROW / 2.0)
+    tool_over(mut v, mut hint, x, y, "cog", "Settings", .Settings, .Settings(opens))
 }
 
 /// The part of `w` where the pointer is, from 0 to 1.
@@ -204,15 +227,18 @@ const CUT_H: f32 = TRIM_H - 2.0 * TRIM_PAD
 const HANDLE: f32 = 10.0
 const LEAD: f32 = TRIM_PAD + CUT_H + TRIM_PAD + HANDLE
 
+/// The space around the film.
+priv fn App.edge(a: App) -> f32 { if a.filled { 0.0 } else { PAD } }
+
 /// Where the line under the pointer begins, and how long it is: that of the film, or the timeline to trim on.
 priv fn App.line(a: App, wide: f32) -> (f32, f32) {
-    let edge = if a.filled { 0.0 } else { PAD }
+    let edge = a.edge()
     if a.trims { (edge + PAD + LEAD, std.num.max(wide - 2.0 * (edge + PAD) - LEAD - HANDLE - TRIM_PAD, 1.0)) } else { (edge + SIDE, std.num.max(wide - 2.0 * (edge + SIDE), 1.0)) }
 }
 
 priv fn draw_trim(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
-    let s = a.state.clone()
-    let (first, w) = a.line(v.width())
+    let s = a.now.state.clone()
+    let w = a.line(v.width()).1
     let (left, bottom) = film_edge(mut v, a)
     let around = v.style(ui.Style { pad: ui.Insets { left: PAD, top: 0.0, right: PAD, bottom: PAD } })
     let inside = v.style(ui.Style { pad: ui.Insets.all(TRIM_PAD) })
@@ -225,7 +251,7 @@ priv fn draw_trim(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
             v.row("parts", ui.Box { h: .Fill, gap: TRIM_PAD, style: inside }) { mut v =>
                 let (said, sign) = play_tool(s)
                 let y = bottom - PAD - TRIM_PAD - CUT_H
-                tool_on(mut v, mut hint, left + PAD + TRIM_PAD + CUT_H / 2.0, y, "play", said, sign, true, .Do(.Toggle), ui.Color.clear(), ui.Color.from_rgb(0xffffff, 0.08), 4.0, CUT_H)
+                tool_on(mut v, mut hint, left + PAD + TRIM_PAD + CUT_H / 2.0, y, "play", said, sign, .Do(.Toggle), ui.Color.clear(), ui.Color.from_rgb(0xffffff, 0.08), 4.0, CUT_H)
                 v.row("strip", ui.Box { w: .Fixed(w + 2.0 * HANDLE), h: .Fixed(CUT_H) }) { mut v =>
                     v.spacer("before", .Fixed(HANDLE), .Fixed(1.0))
                     paint_cut(mut v, s, w)
@@ -289,7 +315,7 @@ priv fn wheel(dx: f32, dy: f32, w: f32, near: Option<f64>) -> ui.Reply<Msg> {
 }
 
 /// How high the film is in the window.
-priv fn film_h(mut v: ui.View<Msg>) -> f32 { std.f32.round((v.width() - 2.0 * PAD) * 0.5625) }
+priv fn film_h(mut v: ui.View<Msg>) -> f32 { v.height() - TOP - PAD }
 
 /// The left side of the film and its bottom.
 priv fn film_edge(mut v: ui.View<Msg>, a: App) -> (f32, f32) { if a.filled { (0.0, v.height()) } else { (PAD, TOP + film_h(mut v)) } }
@@ -297,9 +323,9 @@ priv fn film_edge(mut v: ui.View<Msg>, a: App) -> (f32, f32) { if a.filled { (0.
 /// The subtitles, as on YouTube: what was heard comes word by word and moves up line by line, the rest is in the middle.
 /// They stay above so many points of the bottom that are `covered`.
 priv fn draw_words(mut v: ui.View<Msg>, a: App, covered: f32) {
-    if !a.settings.words || a.lined != .Some(a.track) || a.track >= a.media.words.len() { return }
-    let heard = a.media.words[a.track].heard
-    let (said, below) = showing(a.lines, a.state.head)
+    if !a.settings.words || a.now.lined != .Some(a.now.track) || a.now.track >= a.now.media.words.len() { return }
+    let heard = a.now.media.words[a.now.track].heard
+    let (said, below) = showing(a.now.lines, a.now.state.head)
     if said.len() == 0 { return }
     let wide = if a.filled { v.width() } else { v.width() - 2.0 * PAD }
     let tall = std.num.min(if a.filled { v.height() } else { film_h(mut v) }, wide * 0.5625)
@@ -324,7 +350,7 @@ priv fn draw_words(mut v: ui.View<Msg>, a: App, covered: f32) {
                 if y <= -high || y >= shown * high || rows[i].len() == 0 { continue }
                 let long = v.measure_text(rows[i], font)
                 let x = if heard { 0.0 } else { std.f32.round((wide - long) / 2.0) - side }
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, long + 2.0 * side, high), fill: ui.Color.from_rgb(0x080808, 0.75), radius: 0.0 })
+                paint(mut v, x, y, long + 2.0 * side, high, ui.Color.from_rgb(0x080808, 0.75), 0.0)
                 let _ = v.paint_text(rows[i], ui.PaintText { at: ui.Rect.new(x + side, y, long + 4.0, high), color: rgb(0xffffff), font })
             }
         }
@@ -338,7 +364,7 @@ priv fn play_tool(s: State) -> (str, Icon) { if s.playing || s.resume { ("Pause 
 priv fn draw_stage(mut v: ui.View<Msg>, a: App, radius: f32) {
     let tall = if a.filled { v.height() } else { film_h(mut v) }
     let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius, color: .Some(rgb(SOFT)), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), pad: ui.Insets.xy(12.0, std.num.max(tall / 2.0 - 8.0, 0.0)) })
-    let said = if !a.has_preview { "This video cannot be shown here. Trimming and the export still work." } else if a.film == .Broken { brief(a.broken, 110) } else { "" }
+    let said = if !a.now.has_preview { "This video cannot be shown here. Trimming and the export still work." } else if a.film == .Broken { brief(a.broken, 110) } else { "" }
     v.button_box("stage", said, .Fill, .Fill, black, .Do(.Toggle))
     v.on_input { move ev => if ev.kind is .Down { button: .Left, clicks: 2 } { .Send(.Twice) } else { .Pass } }
     v.on_drag { ev =>
@@ -351,7 +377,7 @@ priv fn draw_stage(mut v: ui.View<Msg>, a: App, radius: f32) {
     }
     let fast = v.spring("fast", if a.fast() { 1.0 } else { 0.0 }, SIGNED)
     if fast > 0.01 {
-        let top = v.style(ui.Style { overlay: true, blocks_input: false, opacity: std.num.min(fast, 1.0), pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } })
+        let top = v.style(ui.Style { overlay: true, blocks_input: false, opacity: std.num.min(fast, 1.0), pad: inset(0.0, 16.0) })
         let pill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.6)), radius: 16.0, pad: ui.Insets.xy(12.0, 0.0) })
         let words = plain(mut v, 13.0, ui.FACE_SEMIBOLD, INK)
         v.col("fast", ui.Box { h: .Fill, align: .Center, style: top }) { mut v =>
@@ -376,7 +402,7 @@ priv fn draw_stage(mut v: ui.View<Msg>, a: App, radius: f32) {
     v.col("sign", ui.Box { h: .Fill, align: .Center, justify: .Center, style: middle }) { mut v =>
         v.decorative()
         v.col("round", ui.Box { w: .Fixed(96.0), h: .Fixed(96.0), align: .Center, justify: .Center, style: round }) { mut v =>
-            draw_icon(mut v, if a.state.playing { .Play } else { .Pause }, 60.0, rgb(0xffffff))
+            draw_icon(mut v, if a.now.state.playing { .Play } else { .Pause }, 60.0, rgb(0xffffff))
         }
     }
 }
@@ -391,19 +417,35 @@ priv fn draw_full(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
     draw_over(mut v, mut hint, a, shown, 0.0)
 }
 
+/// How much of the bottom of the film there is to press: its line and the buttons below it.
+const PRESSED: f32 = FOOT + ROW + 4.0 + 16.0
+/// The space below them.
+const FOOT: f32 = 12.0
+
+/// Whether the pointer at `hand` is on something to press, or holds it, or something is open. What lies on the film stays then,
+/// however long the pointer rests.
+pub fn App.in_use(a: App, hand: Spot) -> bool {
+    if a.page is .Some(_) || a.menu is .Some(_) || a.now.state.exporting || a.now.state.grip is .Some(_) || a.held || a.louder || a.dragged { return true }
+    let edge = a.edge()
+    let bottom = hand.tall - edge
+    let high = if a.trimming() { TRIM_H + PAD } else { PRESSED }
+    hand.x >= edge && hand.x < hand.wide - edge && hand.y >= bottom - high && hand.y < bottom
+}
+
 /// How much of the bottom of the film is covered. Over the bar to trim on there is always room for the time, so that the
 /// subtitles do not jump when it comes.
 priv fn App.covered(a: App, shown: f32) -> f32 { if a.trimming() { TRIM_H + PAD + 2.0 + TELLS + PAD } else { shown * COVERED } }
 
 /// Everything to play a film with, along its bottom.
 priv fn draw_controls(mut v: ui.View<Msg>, mut hint: Hint, a: App, round: f32) {
-    let s = a.state.clone()
+    let s = a.now.state.clone()
     let (left, bottom) = film_edge(mut v, a)
-    let shade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x000000, 0.0), to: ui.Color.from_rgb(0x000000, 0.8), vertical: true }), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: round, bl: round }), pad: ui.Insets { left: SIDE, top: 16.0, right: SIDE, bottom: 12.0 } })
+    let shade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x000000, 0.0), to: ui.Color.from_rgb(0x000000, 0.8), vertical: true }), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: round, bl: round }), pad: ui.Insets { left: SIDE, top: 16.0, right: SIDE, bottom: FOOT } })
     let mono = plain(mut v, 13.0, ui.FACE_TABULAR_MONO, INK)
-    let y = bottom - 12.0 - ROW
+    let y = bottom - FOOT - ROW
     let right = v.width() - left - SIDE
-    v.col("bar", ui.Box { h: .Fixed(100.0), gap: 4.0, style: shade }) { mut v =>
+    // Above what can be pressed: the gap, the times, and the space over them.
+    v.col("bar", ui.Box { h: .Fixed(PRESSED + 4.0 + 16.0 + 16.0), gap: 4.0, style: shade }) { mut v =>
         v.row("times", ui.Box { h: .Fixed(16.0), align: .Center }) { mut v =>
             v.text("at", clock_whole(s.head), mono)
             let part = s.source.chapter(s.head)
@@ -418,7 +460,7 @@ priv fn draw_controls(mut v: ui.View<Msg>, mut hint: Hint, a: App, round: f32) {
         draw_scrub(mut v, a, right - left - SIDE)
         v.row("buttons", ui.Box { h: .Fixed(ROW), gap: 4.0 }) { mut v =>
             let (said, sign) = play_tool(s)
-            tool_on(mut v, mut hint, left + SIDE + 16.0, y, "play", said, sign, true, .Do(.Toggle), ui.Color.clear(), ui.Color.from_rgb(0xffffff, 0.04), ROW / 2.0)
+            tool_over(mut v, mut hint, left + SIDE + 16.0, y, "play", said, sign, .Do(.Toggle))
             draw_sound(mut v, mut hint, a, left + SIDE + 52.0, y)
             v.space()
             draw_corner(mut v, mut hint, a, right - 16.0, y)
@@ -428,7 +470,7 @@ priv fn draw_controls(mut v: ui.View<Msg>, mut hint: Hint, a: App, round: f32) {
 
 /// The whole film as one line, to go anywhere in it.
 priv fn draw_scrub(mut v: ui.View<Msg>, a: App, w: f32) {
-    let s = a.state.clone()
+    let s = a.now.state.clone()
     let film = std.num.max(s.duration, 0.001)
     let done = (s.head / film).to_f32() * w
     let at = a.peeking()
@@ -477,26 +519,26 @@ priv struct Place { left: f32, wide: f32, point: f32, foot: f32 }
 
 pub fn App.bubble(a: App, wide: f32, at: f64, tile: Option<Tile>) -> Place {
     let (first, long) = a.line(wide)
-    let edge = if a.filled { PAD } else { 2.0 * PAD }
+    let edge = a.edge() + PAD
     let x = first + at.to_f32() * long
-    let w = if tile is .Some(t) { t.size().0.to_f32() + 2.0 * BUBBLE } else if a.state.grip is .None && a.state.source.chapter(a.time_at(at)).len() > 0 { 240.0 } else { 80.0 }
+    let w = if tile is .Some(t) { t.size().0.to_f32() + 2.0 * BUBBLE } else if a.now.state.grip is .None && a.now.state.source.chapter(a.time_at(at)).len() > 0 { 240.0 } else { 80.0 }
     let left = std.num.clamp(std.f32.round(x - w / 2.0), edge, wide - edge - w)
-    let over = if a.trims { TRIM_H + PAD + 2.0 } else { 64.0 }
-    Place { left, wide: w, point: std.num.clamp(x - left, 14.0, w - 14.0), foot: (if a.filled { 0.0 } else { PAD }) + over + TELLS }
+    let over = if a.trims { TRIM_H + PAD + 2.0 } else { PRESSED }
+    Place { left, wide: w, point: std.num.clamp(x - left, 14.0, w - 14.0), foot: a.edge() + over + TELLS }
 }
 
 /// The time at a place of the line, with a small picture above it when the site has them. The picture itself is put there by
 /// `klisha_peek`.
 priv fn draw_bubble(mut v: ui.View<Msg>, a: App, at: f64, looks: bool) {
-    let t = if looks { a.time_at(at) } else { a.state.head }
-    let tile: Option<Tile> = if looks { a.media.tile(t) } else { .None }
+    let t = if looks { a.time_at(at) } else { a.now.state.head }
+    let tile: Option<Tile> = if looks { a.now.media.tile(t) } else { .None }
     let (w, h): (f32, f32) = if tile is .Some(x) { let (w, h) = x.size(); (w.to_f32(), h.to_f32() + BUBBLE) } else { (0.0, 0.0) }
     let c = a.bubble(v.width(), at, tile)
-    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: c.left, top: v.height() - c.foot - h, right: 0.0, bottom: 0.0 } })
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(c.left, v.height() - c.foot - h) })
     let look = v.style(ui.Style { bg: .Some(rgb(DARK)), radius: 8.0 })
-    let to_point = v.style(ui.Style { pad: ui.Insets { left: c.point - 6.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+    let to_point = v.style(ui.Style { pad: inset(c.point - 6.0, 0.0) })
     let mono = plain(mut v, 13.0, ui.FACE_TABULAR_MONO, INK)
-    let part = if looks { a.state.source.chapter(t) } else { "" }
+    let part = if looks { a.now.state.source.chapter(t) } else { "" }
     v.col("peek", ui.Box { h: .Fill, style: place }) { mut v =>
         v.decorative()
         v.col("card", ui.Box { w: .Fixed(c.wide), h: .Fixed(h + 24.0), align: .Center, style: look }) { mut v =>
@@ -511,27 +553,25 @@ priv fn draw_bubble(mut v: ui.View<Msg>, a: App, at: f64, looks: bool) {
     }
 }
 
-priv const DARK: u32 = 0x1f1f1f
-
 /// The subtitles when there are any, the gear, and the way to the whole screen or back, the last with its middle at `x`.
 priv fn draw_corner(mut v: ui.View<Msg>, mut hint: Hint, a: App, x: f32, y: f32) {
-    if a.media.words.len() > 0 {
+    if a.now.media.words.len() > 0 {
         let shows = a.settings.words
-        tool_on(mut v, mut hint, x - 72.0, y, "words", if shows { "Hide subtitles (C)" } else { "Show subtitles (C)" }, if shows { .Words } else { .NoWords }, true, .Words, ui.Color.clear(), ui.Color.from_rgb(0xffffff, 0.04), ROW / 2.0)
+        tool_over(mut v, mut hint, x - 72.0, y, "words", if shows { "Hide subtitles (C)" } else { "Show subtitles (C)" }, if shows { .Words } else { .NoWords }, .Words)
     }
     // While the settings are open, they draw it: they lie over all of the window.
     if a.in_menu() { v.spacer("cog", .Fixed(ROW), .Fixed(ROW)) } else { cog(mut v, mut hint, x - 36.0, y, .Some(.Main)) }
-    tool_on(mut v, mut hint, x, y, "full", if a.filled { "Exit full screen (F)" } else { "Full screen (F)" }, if a.filled { .Shrink } else { .Expand }, true, .Full, ui.Color.clear(), ui.Color.from_rgb(0xffffff, 0.04), ROW / 2.0)
+    tool_over(mut v, mut hint, x, y, "full", if a.filled { "Exit full screen (F)" } else { "Full screen (F)" }, if a.filled { .Shrink } else { .Expand }, .Full)
 }
 
 /// The film in the window, or the ways to open one.
 priv fn draw_film(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
-    let over = v.hover_within(v.scope_id().child("player")) || a.in_menu()
-    let shown = std.num.min(v.spring("bar", if (over || a.louder || a.held) && !a.state.exporting { 1.0 } else { 0.0 }, BLINK), 1.0)
+    let over = (a.over && !a.alone) || a.in_menu()
+    let shown = std.num.min(v.spring("bar", if (over || a.louder || a.held) && !a.now.state.exporting { 1.0 } else { 0.0 }, BLINK), 1.0)
     v.stack("player", ui.Box { h: .Fixed(film_h(mut v)) }) { mut v =>
-        if !a.open { draw_ways(mut v, a); return }
+        if !a.now.open { draw_ways(mut v, a); return }
         draw_stage(mut v, a, ROUND)
-        if a.state.exporting { return }
+        if a.now.state.exporting { return }
         draw_words(mut v, a, a.covered(shown))
         draw_over(mut v, mut hint, a, shown, ROUND)
     }
@@ -546,18 +586,17 @@ const ENDS: f32 = CUTS + PAD + SAVES + PAD
 /// What is done to the film: trim it, and export it.
 priv fn draw_ends(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
     let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: v.width() - ENDS, top: PAD, right: PAD, bottom: 0.0 } })
-    let button = ui.Style { bg: .Some(rgb(MUTED)), hover_bg: .Some(rgb(0x3d3d3d)), pressed_bg: .Some(rgb(0x4a4a4a)), color: .Some(rgb(INK)), radius: ROUND, opacity: if a.open { 1.0 } else { 0.4 } }
-    let ready = a.open && !a.out.busy()
+    let button = ui.Style { bg: .Some(rgb(MUTED)), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(0x4a4a4a)), color: .Some(rgb(INK)), radius: ROUND, opacity: if a.now.open { 1.0 } else { 0.4 } }
+    let ready = a.now.open && !a.now.out.busy()
     let look = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), opacity: if ready { 1.0 } else { 0.4 }, ..button })
     let light: Option<ui.Color> = .Some(rgb(LIGHT))
-    let none = ui.Font.sized(0.0, ui.FACE_REGULAR)
-    let bare = v.style(if a.trims && a.open { ui.Style { font: none, bg: light, hover_bg: .Some(rgb(0xcfcfcf)), pressed_bg: .Some(rgb(0xbdbdbd)), ..button } } else { ui.Style { font: none, ..button } })
+    let bare = v.style(if a.trims && a.now.open { ui.Style { font: silent(), bg: light, hover_bg: .Some(rgb(LIT)), pressed_bg: .Some(rgb(PRESS)), ..button } } else { ui.Style { font: silent(), ..button } })
     v.row("ends", ui.Box { h: .Fixed(PAD + ENDS_H), gap: PAD, style: place }) { mut v =>
-        if a.open && v.hover_within(v.scope_id().child("trim")) { hint = Hint { text: "Trim (T)", x: v.width() - ENDS + CUTS / 2.0, y: 2.0 } }
+        if a.now.open && v.hover_within(v.scope_id().child("trim")) { hint = Hint { text: "Trim (T)", x: v.width() - ENDS + CUTS / 2.0, y: 2.0 } }
         v.stack("trim", ui.Box { w: .Fixed(CUTS), h: .Fixed(ENDS_H) }) { mut v =>
             v.button_box("press", "Trim", .Fill, .Fill, bare, .Trim)
-            v.describe(if !a.open { ui.DISABLED } else if a.trims { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-            v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); draw_icon(mut v, .Trim, 18.0, rgb(if !a.open { 0x6a6a6a } else if a.trims { BACK } else { INK })) }
+            v.describe(if !a.now.open { ui.DISABLED } else if a.trims { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); draw_icon(mut v, .Trim, 18.0, rgb(if !a.now.open { 0x6a6a6a } else if a.trims { BACK } else { INK })) }
         }
         v.button_box("export", "Export", .Fixed(SAVES), .Fixed(ENDS_H), look, .Do(.Prepare))
         if !ready { v.describe(ui.DISABLED, "") }
@@ -565,8 +604,8 @@ priv fn draw_ends(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
 }
 
 /// The sides of a popup next to each other, `wide` together.
-priv fn tabs(mut v: ui.View<Msg>, wide: f32, enabled: bool, all: Vec<(str, bool, Msg)>) {
-    let track = v.style(ui.Style { bg: .Some(rgb(MUTED)), radius: 6.0, pad: ui.Insets.all(3.0), opacity: if enabled { 1.0 } else { 0.5 } })
+priv fn tabs(mut v: ui.View<Msg>, wide: f32, all: Vec<(str, bool, Msg)>) {
+    let track = v.style(ui.Style { bg: .Some(rgb(MUTED)), radius: 6.0, pad: ui.Insets.all(3.0) })
     let w = (wide - 6.0) / all.len().to_f32()
     let chosen: f32 = 0.0
     for i in 0..all.len() { if all[i].1 { chosen = i.to_f32() } }
@@ -581,10 +620,10 @@ priv fn tabs(mut v: ui.View<Msg>, wide: f32, enabled: bool, all: Vec<(str, bool,
 }
 
 priv fn draw_size(mut v: ui.View<Msg>, a: App, w: f32) {
-    let s = a.state.clone()
+    let s = a.now.state.clone()
     let label = plain(mut v, 13.0, ui.FACE_REGULAR, INK)
     let box_style = v.style(ui.Style {
-        bg: .Some(rgb(0x171717)), border: .Some(rgb(EDGE)), border_w: 1.0, color: .Some(rgb(INK)), caret_ink: .Some(rgb(INK))
+        bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), border_w: 1.0, color: .Some(rgb(INK)), caret_ink: .Some(rgb(INK))
         font: ui.Font.sized(13.0, ui.FACE_REGULAR), radius: 6.0, pad: ui.Insets.xy(10.0, 7.9)
     })
     v.row("maximum", ui.Box { h: .Fixed(ROW), align: .Center, gap: 8.0 }) { mut v =>
@@ -605,7 +644,7 @@ priv fn draw_size(mut v: ui.View<Msg>, a: App, w: f32) {
     let at = s.size_place().to_f32() * track
     v.stack("slider", ui.Box { w: .Fixed(w), h: .Fixed(44.0) }) { mut v =>
         bar(mut v, 12.0, 8.0, track, 4.0, MUTED, 2.0)
-        bar(mut v, 12.0, 8.0, at, 4.0, 0xe5e5e5, 2.0)
+        bar(mut v, 12.0, 8.0, at, 4.0, LIGHT, 2.0)
         bar(mut v, 12.0 + at - 8.0, 2.0, 16.0, 16.0, INK, 8.0)
         let stops = s.stops()
         for i in 0..stops.len() {
@@ -625,20 +664,21 @@ priv fn draw_menu(mut v: ui.View<Msg>, s: State, menu: Menu) {
     let row: f32 = 0.0
     for i in 0..4 { if LISTS[i].0 == menu { row = i.to_f32() } }
     let all: Vec<(str, bool, Msg)> = []
-    for c in s.choices(menu) { all.push((c.label.clone(), c.on, .Choose(c.event.clone()))) }
-    draw_list(mut v, v.width() / 2.0 + 108.0, v.height() / 2.0 - EXPORT_H / 2.0 + 82.0 + row * 39.0, all)
+    for c in s.choices(menu) { all.push((c.label.clone(), c.on, .Do(c.event.clone()))) }
+    draw_list(mut v, EXPORT_W, EXPORT_H, row, all)
 }
 
-/// A list to choose from, with its corner at `x` and `y`. What comes later lies on top, so this is drawn after its popup.
-priv fn draw_list(mut v: ui.View<Msg>, x: f32, y: f32, all: Vec<(str, bool, Msg)>) {
+/// The list to choose from below the line `row` of a popup `w` wide and `h` high. What comes later lies on top, so this is drawn after its popup.
+priv fn draw_list(mut v: ui.View<Msg>, w: f32, h: f32, row: f32, all: Vec<(str, bool, Msg)>) {
+    let (x, y) = (v.width() / 2.0 + w / 2.0 - LIST_W, v.height() / 2.0 - h / 2.0 + ROW + GAP + MENU_ROW + 4.0 + row * (MENU_ROW + 5.0))
     // Higher up when there is no room for it below.
     let top = std.num.min(y, v.height() - all.len().to_f32() * 30.0 - 12.0)
-    let place = v.style(ui.Style { pad: ui.Insets { left: x, top, right: 0.0, bottom: 0.0 } })
+    let place = v.style(ui.Style { pad: inset(x, top) })
     let look = card(mut v, 4.0)
     v.col("place", ui.Box { h: .Fill, style: place }) { mut v =>
-        v.col("list", ui.Box { w: .Fixed(180.0), gap: 2.0, style: look }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed(LIST_W), gap: 2.0, style: look }) { mut v =>
             for (label, on, msg) in all {
-                let style = v.style(ui.Style { bg: .Some(rgb(if on { EDGE } else { 0x171717 })), hover_bg: .Some(rgb(EDGE)), color: .Some(rgb(INK)), radius: 4.0, pad: ui.Insets.xy(8.0, 5.0), font: ui.Font.sized(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) })
+                let style = v.style(ui.Style { bg: .Some(rgb(if on { EDGE } else { PANEL })), hover_bg: .Some(rgb(EDGE)), color: .Some(rgb(INK)), radius: 4.0, pad: ui.Insets.xy(8.0, 5.0), font: ui.Font.sized(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) })
                 v.button_box(label, label, .Fill, .Fixed(28.0), style, msg.clone())
                 v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
             }
@@ -649,7 +689,7 @@ priv fn draw_list(mut v: ui.View<Msg>, x: f32, y: f32, all: Vec<(str, bool, Msg)
 /// A line of a popup: a name, and what is chosen for it. The list itself is `draw_list`.
 priv fn pick_row(mut v: ui.View<Msg>, name: str, dot: Option<u32>, labels: Vec<str>, chosen: Option<u64>, move open: Msg, pick: |u64| -> Msg) {
     let label = plain(mut v, 13.0, ui.FACE_REGULAR, INK)
-    v.row(name, ui.Box { h: .Fixed(34.0), align: .Center }) { mut v =>
+    v.row(name, ui.Box { h: .Fixed(MENU_ROW), align: .Center }) { mut v =>
         if dot is .Some(hex) {
             let round = v.style(ui.Style { bg: .Some(rgb(hex)), radius: 5.0 })
             v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: round })
@@ -657,27 +697,26 @@ priv fn pick_row(mut v: ui.View<Msg>, name: str, dot: Option<u32>, labels: Vec<s
         }
         v.text("label", name, label)
         v.space()
-        v.col("list", ui.Box { w: .Fixed(180.0) }) { mut v => ui.kit.select(mut v, "select", "", labels, chosen, false, .Dark, move open, pick) }
+        v.col("list", ui.Box { w: .Fixed(LIST_W) }) { mut v => ui.kit.select(mut v, "select", "", labels, chosen, false, .Dark, move open, pick) }
     }
 }
 
 /// The look of a menu. Its rows are as round as the space around them is wide.
 priv fn card(mut v: ui.View<Msg>, pad: f32) -> ui.StyleId {
-    v.style(ui.Style { overlay: true, bg: .Some(rgb(0x171717)), border: .Some(rgb(EDGE)), border_w: 1.0, radius: 2.0 * pad, pad: ui.Insets.all(pad), shadow_blur: 10.0, shadow_dy: 4.0, shadow_alpha: 0.3 })
+    v.style(ui.Style { overlay: true, bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), border_w: 1.0, radius: 2.0 * pad, pad: ui.Insets.all(pad), shadow_blur: 10.0, shadow_dy: 4.0, shadow_alpha: 0.3 })
 }
 
-priv fn draw_options(mut v: ui.View<Msg>, a: App, w: f32) {
-    let s = a.state.clone()
+priv fn draw_options(mut v: ui.View<Msg>, s: State) {
     let label = plain(mut v, 13.0, ui.FACE_REGULAR, INK)
-    let value = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(rgb(SOFT)), pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+    let value = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(rgb(SOFT)), pad: inset(10.0, 0.0) })
     let own = s.own()
     let i: u64 = 0
     for (menu, name) in LISTS {
         if s.mode is .Original {
-            v.row(name, ui.Box { h: .Fixed(34.0), align: .Center }) { mut v =>
+            v.row(name, ui.Box { h: .Fixed(MENU_ROW), align: .Center }) { mut v =>
                 v.text("label", name, label)
                 v.space()
-                v.row("value", ui.Box { w: .Fixed(180.0) }) { mut v => v.text("own", own[i], value) }
+                v.row("value", ui.Box { w: .Fixed(LIST_W) }) { mut v => v.text("own", own[i], value) }
             }
         } else {
             let choices = s.choices(menu)
@@ -687,30 +726,30 @@ priv fn draw_options(mut v: ui.View<Msg>, a: App, w: f32) {
                 labels.push(choices[n].label.clone())
                 if choices[n].on { chosen = .Some(n) }
             }
-            pick_row(mut v, name, .None, labels, chosen, .List(.Some(menu)), { n => .Choose(choices[n].event.clone()) })
+            pick_row(mut v, name, .None, labels, chosen, .List(.Some(menu)), { n => .Do(choices[n].event.clone()) })
         }
         i += 1
     }
 }
 
 priv fn draw_export(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
-    let s = a.state.clone()
+    let s = a.now.state.clone()
     let small = plain(mut v, 12.0, ui.FACE_REGULAR, SOFT)
-    let bad = plain(mut v, 12.0, ui.FACE_REGULAR, 0xff6467)
+    let bad = plain(mut v, 12.0, ui.FACE_REGULAR, RED)
     let big = plain(mut v, 18.0, ui.FACE_SEMIBOLD, INK)
     let problem = s.problem()
     let wrong = if s.error.len() > 0 { brief(s.error, 170) } else { problem.clone() }
     v.col("center", ui.Box { w: .Fixed(EXPORT_W), h: .Fixed(EXPORT_H), gap: GAP }) { mut v =>
         v.row("header", ui.Box { h: .Fixed(ROW), align: .Center, gap: 8.0 }) { mut v =>
-            tabs(mut v, EXPORT_W - ROW - 8.0, true, [("Original", s.mode is .Original, .Do(.Pick(.Original))), ("File size", s.mode is .Size, .Do(.Pick(.Size))), ("Custom", s.mode is .Custom, .Do(.Pick(.Custom)))])
-            tool(mut v, mut hint, v.width() / 2.0 + EXPORT_W / 2.0 - 16.0, v.height() / 2.0 - EXPORT_H / 2.0, "close", "Close (Esc)", .Close, true, .Leave)
+            tabs(mut v, EXPORT_W - ROW - 8.0, [("Original", s.mode is .Original, .Do(.Pick(.Original))), ("File size", s.mode is .Size, .Do(.Pick(.Size))), ("Custom", s.mode is .Custom, .Do(.Pick(.Custom)))])
+            cross(mut v, mut hint, EXPORT_W, EXPORT_H)
         }
         // What is said below is taller than the buttons beside it: by 6 above them, and by 6 below.
         v.row("pair", ui.Box { h: .Fixed(152.0 - 6.0), gap: 16.0 }) { mut v =>
             let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius: 6.0 })
             v.rect("thumbnail", ui.Box { w: .Fixed(270.0), h: .Fixed(152.0), style: black })
             v.col("options", ui.Box { w: .Fixed(290.0), h: .Fixed(152.0), gap: if s.mode is .Size { 28.0 } else { 5.0 } }) { mut v =>
-                if s.mode is .Size { draw_size(mut v, a, 290.0) } else { draw_options(mut v, a, 290.0) }
+                if s.mode is .Size { draw_size(mut v, a, 290.0) } else { draw_options(mut v, s) }
             }
         }
         v.row("footer", ui.Box { h: .Fixed(6.0 + ROW + 6.0), align: .Center, gap: 8.0 }) { mut v =>
@@ -728,14 +767,13 @@ priv fn draw_export(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
 }
 
 const MENU_W: f32 = 260.0
-const MENU_ROW: f32 = 34.0
 /// From three times as fast to a quarter, in quarters.
 const SPEEDS: u64 = 12
 
 /// A line of the settings: what it is on the left, its value on the right, and an arrow when it leads further.
 priv fn menu_row(mut v: ui.View<Msg>, name: str, value: str, back: bool, on: bool, further: bool, move msg: Msg) {
     v.stack(name, ui.Box { h: .Fixed(MENU_ROW) }) { mut v =>
-        let style = v.style(ui.Style { bg: .Some(rgb(if on { EDGE } else { 0x171717 })), hover_bg: .Some(rgb(0x3d3d3d)), radius: 5.0, font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
+        let style = v.style(ui.Style { bg: .Some(rgb(if on { EDGE } else { PANEL })), hover_bg: .Some(rgb(HOVER)), radius: 5.0, font: silent() })
         v.button_box("press", if value.len() > 0 { "${name}: ${value}" } else { name.clone() }, .Fill, .Fill, style, move msg)
         if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         let sides = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
@@ -755,56 +793,52 @@ priv fn menu_row(mut v: ui.View<Msg>, name: str, value: str, back: bool, on: boo
 /// As in 1.25x.
 priv fn times(speed: f64) -> str { "${speed}x" }
 
-priv fn App.in_menu(a: App) -> bool { a.page is .Some(p) && !p.in_popup() }
+pub fn App.in_menu(a: App) -> bool { a.page is .Some(p) && !p.in_popup() }
 
 /// The settings, over the button that opens them. A press beside them closes them.
 priv fn draw_settings(mut v: ui.View<Msg>, a: App, page: Page) {
-    let looks = a.media.looks()
-    let now = a.media.look(a.settings)
+    let looks = a.now.media.looks()
+    let now = a.now.media.look(a.settings)
     // A long list scrolls. The half of a row at its end tells that there is more.
-    let has_words = a.track < a.media.words.len()
-    let listed = std.num.min((match page { .Quality => looks.len(), .Words => a.media.words.len() + 1, _ => SPEEDS }).to_f32(), 6.5) * MENU_ROW
+    let has_words = a.now.track < a.now.media.words.len()
+    let listed = std.num.min((match page { .Quality => looks.len(), .Words => a.now.media.words.len() + 1, _ => SPEEDS }).to_f32(), 6.5) * MENU_ROW
     let tall = (if page is .Main { (if has_words { 4.0 } else { 3.0 }) * MENU_ROW } else { MENU_ROW + listed }) + 10.0
     let clear = v.style(ui.Style { overlay: true })
     // The gear: its left side from the right of the window, and its top.
     let (left, bottom) = film_edge(mut v, a)
-    let (across, top) = (left + SIDE + 36.0 + ROW, bottom - 12.0 - ROW)
-    let place = v.style(ui.Style { pad: ui.Insets { left: v.width() - across + ROW + 36.0 - MENU_W, top: std.num.max(top - 8.0 - tall, 4.0), right: 0.0, bottom: 0.0 } })
+    let (across, top) = (left + SIDE + 36.0 + ROW, bottom - FOOT - ROW)
+    let place = v.style(ui.Style { pad: inset(v.width() - left - SIDE - MENU_W, std.num.max(top - 8.0 - tall, 4.0)) })
     let look = card(mut v, 5.0)
     v.stack("settings", ui.Box { h: .Fill, style: clear }) { mut v =>
         v.rect("beside", ui.Box { h: .Fill })
         v.on_click(.Settings(.None))
         v.decorative()
         v.key(.Escape, ui.Mods {}, .Leave)
-        let corner = v.style(ui.Style { pad: ui.Insets { left: v.width() - across, top, right: 0.0, bottom: 0.0 } })
+        let corner = v.style(ui.Style { pad: inset(v.width() - across, top) })
         v.col("corner", ui.Box { h: .Fill, style: corner }) { mut v => cog(mut v, mut Hint {}, 0.0, 0.0, .None) }
         v.col("place", ui.Box { h: .Fill, style: place }) { mut v =>
             v.col("card", ui.Box { w: .Fixed(MENU_W), h: .Fixed(tall), style: look }) { mut v =>
                 v.describe_dialog()
-                if page is .Quality {
-                    menu_row(mut v, "Quality", "", true, false, false, .Settings(.Some(.Main)))
-                    v.scroll("list", ui.Box { h: .Fixed(listed) }) { mut v =>
+                if page is .Main {
+                    menu_row(mut v, "Quality", if now is .Some(look) { look.label() } else { "None" }, false, false, true, .Settings(.Some(.Quality)))
+                    menu_row(mut v, "Speed", times(a.speed), false, false, true, .Settings(.Some(.Speed)))
+                    if has_words { menu_row(mut v, "Subtitles", if a.settings.words { brief(a.now.media.words[a.now.track].name, 20) } else { "Off" }, false, false, true, .Settings(.Some(.Words))) }
+                    menu_row(mut v, "Advanced", "", false, false, true, .Settings(.Some(.Advanced)))
+                    return
+                }
+                menu_row(mut v, match page { .Quality => "Quality", .Words => "Subtitles", _ => "Speed" }, "", true, false, false, .Settings(.Some(.Main)))
+                v.scroll("list", ui.Box { h: .Fixed(listed) }) { mut v =>
+                    if page is .Quality {
                         for look in looks { menu_row(mut v, look.label(), "", false, now == .Some(look), false, .Watch(look)) }
-                    }
-                } else if page is .Words {
-                    menu_row(mut v, "Subtitles", "", true, false, false, .Settings(.Some(.Main)))
-                    v.scroll("list", ui.Box { h: .Fixed(listed) }) { mut v =>
+                    } else if page is .Words {
                         menu_row(mut v, "Off", "", false, !a.settings.words, false, if a.settings.words { .Words } else { .Settings(.Some(.Main)) })
-                        for i in 0..a.media.words.len() { v.stack("track${i}", ui.Box { h: .Fixed(MENU_ROW) }) { mut v => menu_row(mut v, brief(a.media.words[i].name, 32), "", false, a.settings.words && a.track == i, false, .Track(i)) } }
-                    }
-                } else if page is .Speed {
-                    menu_row(mut v, "Speed", "", true, false, false, .Settings(.Some(.Main)))
-                    v.scroll("list", ui.Box { h: .Fixed(listed) }) { mut v =>
+                        for i in 0..a.now.media.words.len() { v.stack("track${i}", ui.Box { h: .Fixed(MENU_ROW) }) { mut v => menu_row(mut v, brief(a.now.media.words[i].name, 32), "", false, a.settings.words && a.now.track == i, false, .Track(i)) } }
+                    } else {
                         for n in 0..SPEEDS {
                             let to = (SPEEDS - n).to_f64() / 4.0
                             menu_row(mut v, times(to), "", false, a.speed == to, false, .Speed(to))
                         }
                     }
-                } else {
-                    menu_row(mut v, "Quality", if now is .Some(look) { look.label() } else { "None" }, false, false, true, .Settings(.Some(.Quality)))
-                    menu_row(mut v, "Speed", times(a.speed), false, false, true, .Settings(.Some(.Speed)))
-                    if has_words { menu_row(mut v, "Subtitles", if a.settings.words { brief(a.media.words[a.track].name, 20) } else { "Off" }, false, false, true, .Settings(.Some(.Words))) }
-                    menu_row(mut v, "Advanced", "", false, false, true, .Settings(.Some(.Advanced)))
                 }
             }
         }
@@ -817,8 +851,8 @@ const MORE_H: f32 = 195.0
 priv fn draw_more(mut v: ui.View<Msg>, mut hint: Hint, a: App, side: Page) {
     v.col("center", ui.Box { h: .Fill, gap: GAP }) { mut v =>
         v.row("header", ui.Box { h: .Fixed(ROW), align: .Center, gap: 8.0 }) { mut v =>
-            tabs(mut v, MORE_W - ROW - 8.0, true, [("Export", side is .Advanced, .Settings(.Some(.Advanced))), ("SponsorBlock", side is .Ads, .Settings(.Some(.Ads)))])
-            tool(mut v, mut hint, v.width() / 2.0 + MORE_W / 2.0 - 16.0, v.height() / 2.0 - MORE_H / 2.0, "close", "Close (Esc)", .Close, true, .Leave)
+            tabs(mut v, MORE_W - ROW - 8.0, [("Export", side is .Advanced, .Settings(.Some(.Advanced))), ("SponsorBlock", side is .Ads, .Settings(.Some(.Ads)))])
+            cross(mut v, mut hint, MORE_W, MORE_H)
         }
         v.col("options", ui.Box { h: .Fill, gap: 5.0 }) { mut v => for p in side.prefs() { setting_row(mut v, a, p) } }
     }
@@ -838,14 +872,14 @@ priv fn setting_row(mut v: ui.View<Msg>, a: App, p: Pref) {
 /// The usual settings of an export and what SponsorBlock does, in a popup of their own.
 priv fn draw_advanced(mut v: ui.View<Msg>, mut hint: Hint, a: App, page: Page) {
     let side = if page is .Of(p) { p.page() } else { page }
-    popup(mut v, a, MORE_W, MORE_H, MORE_H, page is .Of(_)) { mut v => draw_more(mut v, mut hint, a, side) }
+    popup(mut v, a, MORE_W, MORE_H, page is .Of(_)) { mut v => draw_more(mut v, mut hint, a, side) }
     let .Of(p) = page else { return }
     let all: Vec<(str, bool, Msg)> = []
     for to in p.values() { all.push((p.label(to), a.settings.get(p) == to, .Prefer { pref: p, to })) }
     let row: f32 = 0.0
     let prefs = side.prefs()
     for i in 0..prefs.len() { if prefs[i] == p { row = i.to_f32() } }
-    draw_list(mut v, v.width() / 2.0 + MORE_W / 2.0 - 180.0, v.height() / 2.0 - MORE_H / 2.0 + 82.0 + row * 39.0, all)
+    draw_list(mut v, MORE_W, MORE_H, row, all)
 }
 
 /// Darkens the window, but for the tabs whose grounds lie below this.
@@ -855,19 +889,19 @@ priv fn draw_shade(mut v: ui.View<Msg>, a: App) {
     v.stack("shade", ui.Box { h: .Fill }) { mut v =>
         v.decorative()
         let from: f32 = 0.0
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, wide, 5.0), fill: dark, radius: 0.0 })
+        paint(mut v, 0.0, 0.0, wide, 5.0, dark, 0.0)
         for i in r.first..r.first + r.shown {
             if !a.is_bare(a.look_at(i).0) { continue }
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(from, 5.0, r.left(i) - from, TAB_H), fill: dark, radius: 0.0 })
+            paint(mut v, from, 5.0, r.left(i) - from, TAB_H, dark, 0.0)
             from = r.left(i) + if i == a.at { r.on } else { r.w }
         }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(from, 5.0, wide - from, TAB_H), fill: dark, radius: 0.0 })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 5.0 + TAB_H, wide, 4000.0), fill: dark, radius: 0.0 })
+        paint(mut v, from, 5.0, wide - from, TAB_H, dark, 0.0)
+        paint(mut v, 0.0, 5.0 + TAB_H, wide, 4000.0, dark, 0.0)
     }
 }
 
-/// A box over a darkened trimming screen, at the top of a middle `room` high. A press beside it closes it, or the list that is open.
-priv fn popup(mut v: ui.View<Msg>, a: App, w: f32, h: f32, room: f32, listing: bool, body: |mut ui.View<Msg>| -> ()) {
+/// A box over a darkened trimming screen. A press beside it closes it, or the list that is open.
+priv fn popup(mut v: ui.View<Msg>, a: App, w: f32, h: f32, listing: bool, body: |mut ui.View<Msg>| -> ()) {
     let shade = v.style(ui.Style { overlay: true })
     let card = v.style(ui.Style { overlay: true, bg: .Some(rgb(BACK)), border: .Some(rgb(EDGE)), border_w: 1.0, radius: 16.0, pad: ui.Insets.all(RIM) })
     v.stack("popup", ui.Box { h: .Fill, style: shade }) { mut v =>
@@ -876,7 +910,7 @@ priv fn popup(mut v: ui.View<Msg>, a: App, w: f32, h: f32, room: f32, listing: b
         v.on_click(.Leave)
         v.decorative()
         v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.col("room", ui.Box { w: .Fixed(w + 2.0 * RIM), h: .Fixed(room + 2.0 * RIM) }) { mut v =>
+            v.col("room", ui.Box { w: .Fixed(w + 2.0 * RIM), h: .Fixed(h + 2.0 * RIM) }) { mut v =>
                 v.col("card", ui.Box { h: .Fixed(h + 2.0 * RIM), style: card }) { mut v =>
                     v.describe_dialog()
                     v.key(.Escape, ui.Mods {}, .Leave)
@@ -888,282 +922,13 @@ priv fn popup(mut v: ui.View<Msg>, a: App, w: f32, h: f32, room: f32, listing: b
     }
 }
 
-/// What the export of a tab does, with how much of it is done, from 0 to 1.
-@derive(Copy, Eq, Show)
-pub enum Doing { Nothing, Exports(f64), Saved { green: bool }, Failed(f64) }
-
-priv fn doing(out: State, saved: bool, green: bool) -> Doing {
-    if out.busy() { .Exports(out.progress().1) } else if out.error.len() > 0 { .Failed(out.reached) } else if saved { .Saved { green } } else { .Nothing }
-}
-
-/// What a tab says of itself: its name, its sign, and its export. That it still opens is said on the place of the film.
-priv fn face_of(open: bool, looking: bool, doing: Doing, url: str, name: str) -> (str, Badge, Doing) {
-    if !open && !looking { return ("New tab", .Icon(.Plus), .Nothing) }
-    let at = if is_file(url) { file_title(url) } else { url.replace("https://", "").replace("http://", "").replace("www.", "") }
-    (if name.len() > 0 { name.clone() } else { at }, badge_of(url), doing)
-}
-
-/// The sign of a tab: an icon, or that of the site its film is from.
-@derive(Eq, Show)
-pub enum Badge { Icon(Icon), YouTube, Site(str) }
-
-pub fn badge_of(url: str) -> Badge {
-    if is_file(url) { return .Icon(.Film) }
-    let parts = url.split("/")
-    if parts.len() < 3 { return .Icon(.Page) }
-    let site = parts[2].clone()
-    if site == "youtu.be" || site.ends_with("youtube.com") { .YouTube } else { .Site(site) }
-}
-
-pub fn App.sign_of(a: App, site: str) -> Option<ui.ImageId> {
-    for (name, image) in a.signs { if name == site { return .Some(image) } }
-    .None
-}
-
-pub fn Tab.face(t: Tab) -> (str, Badge, Doing) { face_of(t.open, t.looking || t.load, doing(t.out, t.saved, t.green), t.url, if t.open { t.state.name } else { t.glance.name }) }
-
-const TAB_W: f32 = 212.0
-const TAB_H: f32 = 30.0
-/// Where the tabs begin, after the window's own buttons.
-const TABS: f32 = 84.0
-
-const TAB_GAP: f32 = 4.0
-
-/// How the tabs lie in the bar: `shown` of them from `first` on, `w` wide each, and the open one `on` wide.
-pub struct TabRow { pub first: u64, pub shown: u64, pub w: f32, pub on: f32, pub open: u64 }
-
-/// They get narrower when there are many, but the open one always has room for its cross. When not even their signs fit,
-/// only those around the open one show.
-pub fn App.tab_row(a: App, wide: f32) -> TabRow { a.row_for(wide, a.many()) }
-
-/// How many tabs there is room for.
-priv fn App.many(a: App) -> f32 { (a.tabs.len() + 1).to_f32() / a.kept }
-
-/// The tab at `i` is about to be closed by the pointer: the others keep their width, and after the last one, their end.
-pub fn App.keep(mut a: App, wide: f32, i: u64) {
-    if i < a.tabs.len() && a.tab_row(wide).w < TAB_W { a.kept *= a.tabs.len().to_f32() / (a.tabs.len() + 1).to_f32() }
-}
-
-/// The row while there is room for `many`, which is not a whole number while one opens or closes.
-priv fn App.row_for(a: App, wide: f32, many: f32) -> TabRow {
-    let all = a.tabs.len() + 1
-    let room = wide - TABS - ROW - ENDS
-    let same = room / many - TAB_GAP
-    if same >= 36.0 || all == 1 { return TabRow { first: 0, shown: all, w: std.num.min(same, TAB_W), on: std.num.min(same, TAB_W), open: a.at } }
-    let rest = room - 36.0 - TAB_GAP
-    let w = std.num.max(rest / (many - 1.0) - TAB_GAP, 18.0)
-    let shown = std.num.min((rest / (w + TAB_GAP) + 0.01).to_u64() + 1, all)
-    let first = std.num.min(if a.at > shown / 2 { a.at - shown / 2 } else { 0 }, all - shown)
-    TabRow { first, shown, w, on: 36.0, open: a.at }
-}
-
-/// Where a tab begins, or the end of the last one.
-pub fn TabRow.left(r: TabRow, i: u64) -> f32 { TABS + (i - r.first).to_f32() * (r.w + TAB_GAP) + if i > r.open { r.on - r.w } else { 0.0 } }
-
-/// Whether the pointer is still at the tabs: a little below and beside them it is.
-pub fn TabRow.near(r: TabRow, x: f32, y: f32) -> bool { x >= 0.0 && x < r.left(r.first + r.shown) + 60.0 && y >= 0.0 && y < 4.0 + ROW + 40.0 }
-
-/// The tab at a place of the window. The gap after it counts too.
-pub fn TabRow.at(r: TabRow, x: f32, y: f32) -> Option<u64> {
-    if y < 4.0 || y > 4.0 + ROW { return .None }
-    for i in r.first..r.first + r.shown { if x >= r.left(i) && x < r.left(i + 1) { return .Some(i) } }
-    .None
-}
-
-/// A tab opens from nothing and closes to nothing, and the others make room meanwhile, as in a browser.
-priv const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
-
-/// The tabs, in the Mac's bar. Beside them the window can be taken and moved.
-priv fn draw_tabs(mut v: ui.View<Msg>, a: App) {
-    let r = a.row_for(v.width(), v.spring("many", a.many(), SLIDE))
-    let end = r.first + r.shown
-    // Each of these goes up by one with every tab that opens or closes, and how far it is in between is how far that tab is.
-    let (born, shut) = (v.spring("born", a.born.to_f32(), SLIDE), v.spring("closed", a.shut.to_f32(), SLIDE))
-    // When not all of them fit, they come and go at once.
-    let whole = r.shown < a.tabs.len() + 1
-    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: TABS, top: 4.0, right: 0.0, bottom: 0.0 } })
-    v.row("tabs", ui.Box { h: .Fixed(4.0 + ROW), align: .Center, style: place }) { mut v =>
-        let lit: Option<u64> = .None
-        for i in r.first..end { if v.hover_within(v.scope_id().child("tab${i}")) { lit = .Some(i) } }
-        let x = TABS
-        for i in r.first..=end {
-            for g in a.gone {
-                let part = 1.0 - std.num.clamp(shut - (g.n - 1).to_f32(), 0.0, 1.0)
-                if whole || g.at != i || part <= 0.0 { continue }
-                draw_tab(mut v, a, "gone${g.n}", g.id, .None, r.w, part, false, g.face)
-                v.spacer("after${g.n}", .Fixed(TAB_GAP * part), .Fixed(TAB_H))
-                x += (r.w + TAB_GAP) * part
-            }
-            if i == end { break }
-            let k = if i > a.at { i - 1 } else { i }
-            let on = i == a.at
-            let id = if on { a.id } else { a.tabs[k].work.tab }
-            let part = if whole { 1.0 } else { std.num.clamp(born - id.to_f32() + 1.0, 0.0, 1.0) }
-            let w = if on { r.on } else { r.w }
-            draw_tab(mut v, a, "tab${i}", id, .Some(i), w, part, on, if on { face_of(a.open, a.looking || a.load, doing(a.out, a.saved, a.green), a.url, if a.open { a.state.name } else { a.glance.name }) } else { a.tabs[k].face() })
-            x += (w + TAB_GAP) * part
-            // A line between two that have no ground of their own.
-            let bare = i + 1 < end && i != a.at && i + 1 != a.at && lit != .Some(i) && lit != .Some(i + 1) && !a.is_green(i) && !a.is_green(i + 1)
-            let line = v.style(ui.Style { bg: .Some(if bare { rgb(EDGE) } else { ui.Color.clear() }) })
-            v.row("gap${i}", ui.Box { w: .Fixed(TAB_GAP * part), h: .Fixed(TAB_H), align: .Center, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: line }) }
-        }
-        // The plus says enough, so it has no hint.
-        tool_on(mut v, mut Hint {}, x + TAB_H / 2.0, 4.0, "new", "New tab", .Plus, true, .Tab(.New), ui.Color.clear(), rgb(MUTED), 8.0, TAB_H)
-    }
-}
-
-priv fn draw_badge(mut v: ui.View<Msg>, a: App, badge: Badge) {
-    match badge {
-        .Icon(x) => draw_icon(mut v, x, 15.0, rgb(SOFT))
-        .YouTube => draw_youtube(mut v)
-        .Site(site) => if a.sign_of(site) is .Some(image) { v.image("site", ui.Size { w: 16.0, h: 16.0 }, image) } else { draw_icon(mut v, .Page, 15.0, rgb(SOFT)) }
-    }
-}
-
-/// What the tab at `i` is, and what its export does.
-priv fn App.look_at(a: App, i: u64) -> (u64, Doing) {
-    if i == a.at { return (a.id, doing(a.out, a.saved, a.green)) }
-    let k = if i > a.at { i - 1 } else { i }
-    (a.tabs[k].work.tab, doing(a.tabs[k].out, a.tabs[k].saved, a.tabs[k].green))
-}
-
-/// Notes which tabs are coloured `now`. One that was goes on being drawn by `coat.m` until the colour has fallen apart, and a
-/// little longer under its own ground, so that there is no moment without one.
-pub fn App.wear(mut a: App, now: u64) {
-    for i in 0..=a.tabs.len() {
-        let (tab, look) = a.look_at(i)
-        if !look.colours() { continue }
-        let known = false
-        for w in mut a.worn { if w.tab == tab { w.last = now; known = true } }
-        if !known { a.worn.push(Worn { tab, last: now }) }
-    }
-    for w in mut a.worn { w.bare = now - w.last < 600_000_000 }
-    a.worn.retain { w => now - w.last < 1_000_000_000 }
-}
-
-pub fn Doing.colours(d: Doing) -> bool { d is .Exports(_) | .Failed(_) | .Saved { green: true } }
-
-/// Whether the ground of a tab is left to `coat.m`.
-priv fn App.is_bare(a: App, tab: u64) -> bool {
-    for w in a.worn { if w.tab == tab { return w.bare } }
-    false
-}
-
-/// The grounds `coat.m` is to draw, with the pointer at `hand`.
-pub fn App.coats(a: App, hand: Spot) -> Vec<Coat> {
-    let list: Vec<Coat> = []
-    if a.filled { return list }
-    let r = a.tab_row(hand.wide)
-    let over = r.at(hand.x, hand.y)
-    for w in a.worn {
-        let there = false
-        for i in 0..=a.tabs.len() {
-            let (tab, look) = a.look_at(i)
-            if tab != w.tab { continue }
-            there = true
-            if i < r.first || i >= r.first + r.shown { continue }
-            let on = i == a.at
-            list.push(Coat { tab, left: r.left(i), wide: if on { r.on } else { r.w }, look, ground: ground(on, over == .Some(i)) })
-        }
-        if !there { list.push(Coat { tab: w.tab, left: -1.0, wide: 0.0, look: .Nothing, ground: BACK }) }
-    }
-    list
-}
-
-/// Another number with every tab that opens or closes, which the others make room for. 0 where they come and go at once.
-pub fn App.beat(a: App, wide: f32) -> f64 { if a.tab_row(wide).shown < a.tabs.len() + 1 { 0.0 } else { (a.born + a.shut).to_f64() * 1000.0 + a.many().to_f64() } }
-
-priv fn ground(on: bool, over: bool) -> u32 { if on { 0x212121 } else if over { 0x171717 } else { BACK } }
-
-/// The name of a tab. A long one fades out, whatever is behind it: its end is cut into slices, each fainter than the one before.
-priv fn draw_name(mut v: ui.View<Msg>, name: str, w: f32, hex: u32) {
-    let clip = v.style(ui.Style { clip_children: true })
-    let slices: u64 = 8
-    let whole = std.num.max(w - 24.0, 0.0)
-    let slice = (w - whole) / slices.to_f32()
-    v.row("name", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-        for i in 0..=slices {
-            let (x, wide) = if i == 0 { (0.0f32, whole) } else { (whole + (i - 1).to_f32() * slice, slice) }
-            let alpha = 1.0 - i.to_f32() / (slices + 1).to_f32()
-            v.stack("${i}", ui.Box { w: .Fixed(wide), h: .Fill, style: clip }) { mut v =>
-                let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(-x, 0.0, 2000.0, 17.0), color: ui.Color.from_rgb(hex, alpha), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Left), pin_y: .Center })
-            }
-        }
-    }
-}
-
-/// The tab at `i`, or one that closes, of which only a `part` is there.
-priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>, whole: f32, part: f32, on: bool, face: (str, Badge, Doing)) {
-    let (name, badge, doing) = face
-    let w = whole * part
-    let over = i is .Some(_) && v.hover_within(v.scope_id().child(key))
-    let bare = a.is_bare(id)
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(TAB_H) }) { mut v =>
-        let look = v.style(ui.Style { bg: .Some(if bare { ui.Color.clear() } else { rgb(ground(on, over)) }), radius: 8.0, font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
-        if i is .Some(i) { v.button_box("press", name, .Fill, .Fill, look, .Tab(.Go(i))) }
-        if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
-        // The narrow ones have only their sign, and the open one only its cross.
-        let rest: f32 = 17.0 + 8.0 + 8.0 + 28.0
-        let small = whole - rest <= 8.0
-        // While it exports, how far it is stands in the place of the cross, until the pointer comes for that.
-        let counted: Option<f64> = if doing is .Exports(done) && !over && whole >= rest + 20.0 { .Some(done) } else { .None }
-        let words = std.num.max(w - rest - (if counted is .Some(_) { 18.0 } else { 0.0 }), 0.0)
-        let green = doing == .Saved { green: true }
-        let leads = doing is .Saved { .. } && i is .Some(_) && !small && w >= 32.0
-        let sides = v.style(ui.Style { clip_children: true, pad: ui.Insets { left: if small { std.num.max((w - 17.0) / 2.0, 0.0) } else { 9.0 }, top: 0.0, right: 0.0, bottom: 0.0 } })
-        v.row("over", ui.Box { h: .Fill, align: .Center, gap: 8.0, style: sides }) { mut v =>
-            v.decorative()
-            v.row("sign", ui.Box { w: .Fixed(17.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                if small && on { return }
-                match doing {
-                    .Saved { .. } => { if !leads { draw_icon(mut v, .Leave, 14.0, rgb(INK)) } }
-                    .Failed(_) => draw_icon(mut v, .Wrong, 15.0, rgb(0xff6467))
-                    _ => draw_badge(mut v, a, badge)
-                }
-            }
-            if !small && words > 0.0 {
-                draw_name(mut v, name, words, if on || doing.colours() { INK } else { SOFT })
-            }
-        }
-        // It leads to the file.
-        if leads && i is .Some(i) {
-            let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 7.5, top: 5.0, right: 0.0, bottom: 0.0 } })
-            v.col("done", ui.Box { h: .Fill, style: place }) { mut v =>
-                v.stack("file", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
-                    let lit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if green { ui.Color.from_rgb(0xffffff, 0.18) } else { rgb(0x3d3d3d) }), radius: 5.0, font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
-                    v.button_box("press", "Show in Finder", .Fill, .Fill, lit, .Reveal(i))
-                    v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); draw_icon(mut v, .Leave, 14.0, rgb(INK)) }
-                }
-            }
-        }
-        if counted is .Some(done) {
-            let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: std.num.max(w - 49.0, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } })
-            v.row("counted", ui.Box { h: .Fill, align: .Center, style: place }) { mut v =>
-                let font = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Right), color: .Some(rgb(if on { INK } else { 0xc8c8c8 })) })
-                v.row("room", ui.Box { w: .Fixed(40.0), justify: .End }) { mut v => v.text("part", "${(done * 100.0).to_u64()}%", font) }
-            }
-        }
-        // Not before there is room for it beside the sign.
-        if counted is .None && i is .Some(i) && w >= (if small { 20.0 } else { 52.0 }) && (on || (over && !small)) {
-            let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: if small { (w - 20.0) / 2.0 } else { w - 26.0 }, top: 5.0, right: 0.0, bottom: 0.0 } })
-            v.col("shut", ui.Box { h: .Fill, style: place }) { mut v =>
-                v.stack("cross", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
-                    let lit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if green { ui.Color.from_rgb(0xffffff, 0.18) } else { rgb(0x3d3d3d) }), radius: 5.0, font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
-                    v.button_box("press", "Close tab (⌘W)", .Fill, .Fill, lit, .Tab(.Shut(i)))
-                    v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); draw_icon(mut v, .Close, 14.0, rgb(if on || green { INK } else { SOFT })) }
-                }
-            }
-        }
-    }
-}
-
 /// One half of the box with the ways to open a film. What lights up is as far from the edge on every side, and its corners fit.
 priv fn draw_way(mut v: ui.View<Msg>, key: str, label: str, icon: Icon, move msg: Msg) {
     let near: f32 = 4.0
     let inside = v.style(ui.Style { pad: ui.Insets.all(near) })
     v.col(key, ui.Box { w: .Fixed(140.0), h: .Fill, style: inside }) { mut v =>
         v.stack("half", ui.Box { h: .Fill }) { mut v =>
-            let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x2e2e2e)), pressed_bg: .Some(rgb(0x3a3a3a)), radius: ROUND - near, font: ui.Font.sized(0.0, ui.FACE_REGULAR) })
+            let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(EDGE)), pressed_bg: .Some(rgb(0x3a3a3a)), radius: ROUND - near, font: silent() })
             v.button_box("press", label, .Fill, .Fill, look, move msg)
             v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
                 v.decorative()
@@ -1179,7 +944,7 @@ priv fn draw_ways(mut v: ui.View<Msg>, a: App) {
     let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius: ROUND })
     v.rect("stage", ui.Box { h: .Fill, style: black })
     // Smoke lies on it, which `dusk.m` draws, so what is to be seen lies over all.
-    if a.dragged || a.looking || a.load { return }
+    if a.dragged || a.now.looking || a.now.load { return }
     let over = v.style(ui.Style { overlay: true, blocks_input: false })
     v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0, style: over }) { mut v =>
         let both = v.style(ui.Style { bg: .Some(rgb(0x141414)), border: .Some(rgb(0x3a3a3a)), border_w: 1.0, radius: ROUND })
@@ -1190,9 +955,9 @@ priv fn draw_ways(mut v: ui.View<Msg>, a: App) {
                 draw_way(mut v, "browse", "Open file", .Folder, .Browse)
             }
         }
-        if a.error.len() == 0 { return }
+        if a.now.error.len() == 0 { return }
         let said = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(0xffab1a)) })
-        v.col("said", ui.Box { w: .Fixed(std.num.min(v.width() - 80.0, 560.0)), align: .Center }) { mut v => v.text("words", brief(a.error, 300), said) }
+        v.col("said", ui.Box { w: .Fixed(std.num.min(v.width() - 80.0, 560.0)), align: .Center }) { mut v => v.text("words", brief(a.now.error, 300), said) }
     }
 }
 
@@ -1204,7 +969,7 @@ priv fn draw_drop(mut v: ui.View<Msg>, a: App) {
     let top = if a.filled { 0.0 } else { TOP }
     let (wide, tall) = (v.width() - 2.0 * left, bottom - top)
     let radius: f32 = if a.filled { 0.0 } else { ROUND }
-    let place = v.style(ui.Style { overlay: true, blocks_input: false, opacity: std.num.min(shown, 1.0), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, opacity: std.num.min(shown, 1.0), pad: inset(left, top) })
     let dark = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BACK, 0.8)), radius })
     let blue = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BLUE, 0.14)), radius })
     let round = v.style(ui.Style { bg: .Some(rgb(BLUE)), radius: 32.0 })
@@ -1239,7 +1004,8 @@ priv fn dashes(mut c: ui.canvas.Ctx, wide: f32, tall: f32) {
     }
 }
 
-const BLUE: u32 = 0x3b82f6
+/// How far an arrow key goes, in seconds.
+const SKIP: f64 = 5.0
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(rgb(BACK)), pad: ui.Insets { left: PAD, top: TOP, right: PAD, bottom: PAD } })
@@ -1249,14 +1015,14 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             v.col("root", ui.Box { h: .Fill, style: root }) { mut v => draw_film(mut v, mut hint, a) }
             draw_ends(mut v, mut hint, a)
         }
-        if a.state.exporting {
-            popup(mut v, a, EXPORT_W, EXPORT_H, EXPORT_H, a.menu is .Some(_)) { mut v => draw_export(mut v, mut hint, a) }
-            if a.menu is .Some(menu) { draw_menu(mut v, a.state, menu) }
+        if a.now.state.exporting {
+            popup(mut v, a, EXPORT_W, EXPORT_H, a.menu is .Some(_)) { mut v => draw_export(mut v, mut hint, a) }
+            if a.menu is .Some(menu) { draw_menu(mut v, a.now.state, menu) }
         } else if a.page is .Some(page) {
             if page.in_popup() { draw_advanced(mut v, mut hint, a, page) } else { draw_settings(mut v, a, page) }
         }
-        if a.peeking() is .Some(at) { draw_bubble(mut v, a, at, true) } else if a.state.grip is .Some(_) && a.trimming() {
-            draw_bubble(mut v, a, std.num.clamp((a.state.head - a.state.from) / std.num.max(a.state.to - a.state.from, 0.001), 0.0, 1.0), false)
+        if a.peeking() is .Some(at) { draw_bubble(mut v, a, at, true) } else if a.now.state.grip is .Some(_) && a.trimming() {
+            draw_bubble(mut v, a, std.num.clamp((a.now.state.head - a.now.state.from) / std.num.max(a.now.state.to - a.now.state.from, 0.001), 0.0, 1.0), false)
         }
         // Over a popup too, which is a part of its tab.
         if !a.filled { draw_tabs(mut v, a) }
@@ -1266,7 +1032,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     v.key(.Escape, none, .Leave)
     if a.typing { return }
-    if !a.full && !a.filled {
+    if !a.filled {
         let (cmd, all) = (ui.Mods { cmd: true }, a.tabs.len() + 1)
         v.key(.Char { ch: 'v' }, cmd, .Paste)
         v.key(.Char { ch: 'o' }, cmd, .Browse)
@@ -1275,14 +1041,14 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         v.key(.Tab, ui.Mods { ctrl: true }, .Tab(.Go((a.at + 1) % all)))
         v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .Tab(.Go((a.at + all - 1) % all)))
     }
-    if !a.open || a.state.exporting || a.page is .Some(_) { return }
+    if !a.now.open || a.now.state.exporting || a.page is .Some(_) { return }
     v.key(.Space, none, .Press { space: true })
     v.key(.Char { ch: 'f' }, none, .Full)
     v.key(.Char { ch: 't' }, none, .Trim)
     v.key(.Char { ch: 'm' }, none, .Mute)
-    if a.media.words.len() > 0 { v.key(.Char { ch: 'c' }, none, .Words) }
-    v.key(.Left, none, .Do(.Nudge(-1.0)))
-    v.key(.Right, none, .Do(.Nudge(1.0)))
+    if a.now.media.words.len() > 0 { v.key(.Char { ch: 'c' }, none, .Words) }
+    v.key(.Left, none, .Do(.Nudge(-SKIP)))
+    v.key(.Right, none, .Do(.Nudge(SKIP)))
     v.key(.Left, ui.Mods { shift: true }, .Do(.Frame(-1.0)))
     v.key(.Right, ui.Mods { shift: true }, .Do(.Frame(1.0)))
     v.key(.Char { ch: ',' }, none, .Do(.Frame(-1.0)))

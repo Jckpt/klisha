@@ -31,25 +31,14 @@ static NSString *load_mpv(void) {
 enum { DURATION = 1, TIME, ENDED, STARVED, WIDTH, HEIGHT, RATE };
 enum { SURFACES = 3 };
 
-@interface KlishaFilm ()
-- (void)listen;
-- (void)draw:(bool)again;
-@end
-
 static void *gl_function(void *ctx, const char *name) { (void)ctx; return dlsym(RTLD_DEFAULT, name); }
-static void has_news(void *film) {
-    KlishaFilm *f = (__bridge KlishaFilm *)film;
-    dispatch_async(dispatch_get_main_queue(), ^{ [f listen]; });
-}
-
 @implementation KlishaFilm {
     mpv_handle *_mpv;
     dispatch_queue_t _painter;
-    NSHashTable<CALayer *> *_layers;
     NSMutableArray<NSString *> *_said;
     id _awake;
     double _wanted, _target;  // the newest jump not yet begun, and where the one under way will land, or -1
-    double _at, _rate, _speed;
+    double _at, _rate;
     bool _follows;            // the place is where the film is, and not where it was sent
     bool _starved;
     // Only for the painter.
@@ -61,23 +50,27 @@ static void has_news(void *film) {
     int _last;
 }
 
+static void has_news(void *film) {
+    KlishaFilm *f = (__bridge KlishaFilm *)film;
+    dispatch_async(dispatch_get_main_queue(), ^{ [f listen]; });
+}
+
 static void has_picture(void *film) {
     KlishaFilm *f = (__bridge KlishaFilm *)film;
     dispatch_async(f->_painter, ^{ [f draw:false]; });
 }
 
-- (instancetype)initWithVideo:(NSString *)video audio:(NSString *)audio headers:(NSArray<NSString *> *)headers source:(NSString *)source {
+- (instancetype)initWithVideo:(NSString *)video audio:(NSString *)audio headers:(NSArray<NSString *> *)headers source:(NSString *)source readyAt:(double)readyAt {
     self = [super init];
     _source = source;
-    _state = 1;
+    _state = LOADING;
     _wanted = _target = -1;
-    _speed = 1;
     _fresh = true;
     _said = [NSMutableArray array];
-    _layers = [NSHashTable weakObjectsHashTable];
     _painter = dispatch_queue_create("com.jckpt.klisha.film", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
-    [self showIn:_big = [CALayer layer]];
-    [self showIn:_small = [CALayer layer]];
+    _big = [CALayer layer];
+    _small = [CALayer layer];
+    _big.contentsGravity = _small.contentsGravity = kCAGravityResizeAspect;
 
     NSString *missing = load_mpv();
     if (missing) { [self fail:missing]; return self; }
@@ -106,7 +99,10 @@ static void has_picture(void *film) {
     mpv.set_wakeup_callback(_mpv, has_news, (__bridge void *)self);
     for (NSString *line in headers) [self tell:@[ @"change-list", @"http-header-fields", @"append", line ]];
     if (audio.length) [self tell:@[ @"change-list", @"audio-files", @"append", audio ]];
-    [self tell:@[ @"loadfile", video ]];
+    // YouTube gives nothing out before the time it tells, which is as long as its ads. mpv's own script for yt-dlp waits too.
+    double wait = readyAt - NSDate.date.timeIntervalSince1970;
+    if (wait <= 0) [self tell:@[ @"loadfile", video ]];
+    else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self tell:@[ @"loadfile", video ]]; });
     return self;
 }
 
@@ -123,7 +119,7 @@ static void has_picture(void *film) {
 - (void)fail:(NSString *)why {
     [_said addObject:why];
     _why = [_said componentsJoinedByString:@" "];
-    _state = 3;
+    _state = BROKEN;
     [self play:false];
 }
 
@@ -134,7 +130,7 @@ static void has_picture(void *film) {
             case MPV_EVENT_NONE: return;
             case MPV_EVENT_PLAYBACK_RESTART:
                 // Its picture is ready, at the beginning or where it was sent.
-                if (_state == 1) _state = 2;
+                if (_state == LOADING) _state = READY;
                 _target = -1;
                 [self jump];
                 break;
@@ -177,16 +173,15 @@ static void has_picture(void *film) {
             dispatch_async(_painter, ^{ self->_shape = shape; [self draw:true]; });
             break;
         }
-        default: break;
     }
 }
 
 - (bool)seeking { return _wanted >= 0 || _target >= 0; }
-- (bool)waiting { return _state == 1 || (_playing && _starved); }
+- (bool)waiting { return _state == LOADING || (_playing && _starved); }
 - (double)time { return _wanted >= 0 ? _wanted : _target >= 0 ? _target : _at; }
 
 - (void)play:(bool)on {
-    if (on && _state == 3) return;
+    if (on && _state == BROKEN) return;
     _playing = on;
     if (on) _follows = true;
     // The screen stays on meanwhile.
@@ -203,7 +198,7 @@ static void has_picture(void *film) {
 
 // Dragging asks for far more jumps than the network can serve, so only the newest one waits.
 - (void)jump {
-    if (_state != 2 || _target >= 0 || _wanted < 0) return;
+    if (_state != READY || _target >= 0 || _wanted < 0) return;
     _target = _at = _wanted;
     _wanted = -1;
     _follows = _playing;
@@ -216,8 +211,6 @@ static void has_picture(void *film) {
 - (void)loud:(double)volume { [self set:"volume" to:100 * cbrt(volume)]; }
 
 - (void)speed:(double)speed {
-    if (speed == _speed) return;
-    _speed = speed;
     [self set:"speed" to:speed];
     [self set:"cache-secs" to:5 * MAX(1, speed)];
 }
@@ -238,16 +231,6 @@ static void has_picture(void *film) {
         [self setUp:with];
         mpv.command_async(with, 0, (const char *[]){"set", "vid", "auto", NULL});
     });
-}
-
-- (void)showIn:(CALayer *)layer {
-    layer.contentsGravity = kCAGravityResizeAspect;
-    layer.contents = _big.contents;
-    @synchronized(_layers) { [_layers addObject:layer]; }
-}
-
-- (void)leave:(CALayer *)layer {
-    @synchronized(_layers) { [_layers removeObject:layer]; }
 }
 
 - (void)close {
@@ -275,7 +258,7 @@ static void has_picture(void *film) {
     CGLSetCurrentContext(_gl);
     mpv_opengl_init_params gl = {gl_function, NULL};
     mpv_render_param with[] = {{MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL}, {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl}, {0}};
-    if (mpv.render_context_create(&_render, with_mpv, with) < 0) { _render = NULL; return; }
+    if (mpv.render_context_create(&_render, with_mpv, with) < 0) return;
     mpv.render_context_set_update_callback(_render, has_picture, (__bridge void *)self);
 }
 
@@ -286,7 +269,8 @@ static void has_picture(void *film) {
 }
 
 - (void)tearDown {
-    if (_gl) CGLSetCurrentContext(_gl);
+    if (!_gl) return;
+    CGLSetCurrentContext(_gl);
     if (_render) {
         mpv.render_context_set_update_callback(_render, NULL, NULL);
         mpv.render_context_free(_render);
@@ -294,7 +278,7 @@ static void has_picture(void *film) {
         [self dropSurfaces];
     }
     CGLSetCurrentContext(NULL);
-    if (_gl) CGLDestroyContext(_gl);
+    CGLDestroyContext(_gl);
     _gl = NULL;
     _drawn = NSZeroSize;
 }
@@ -335,11 +319,9 @@ static void has_picture(void *film) {
     mpv_render_param how[] = {{MPV_RENDER_PARAM_OPENGL_FBO, &frame}, {0}};
     mpv.render_context_render(_render, how);
     glFlush();
-    NSArray<CALayer *> *layers;
-    @synchronized(_layers) { layers = _layers.allObjects; }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (CALayer *layer in layers) layer.contents = (__bridge id)_surfaces[i];
+    _big.contents = _small.contents = (__bridge id)_surfaces[i];
     [CATransaction commit];
     mpv.render_context_report_swap(_render);
 }

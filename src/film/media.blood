@@ -8,7 +8,6 @@ pub struct Stream {
     pub url: str = ""
     /// HTTP headers as `Name: value` lines, each ending in CR LF.
     pub headers: str = ""
-    pub ext: str = ""
     pub vcodec: str = ""
     pub acodec: str = ""
     pub width: f64 = 0.0
@@ -104,6 +103,8 @@ pub struct Preview {
     pub video: str = ""
     pub audio: str = ""
     pub headers: str = ""
+    /// Unix time from which the site gives it out, or 0. Before that it answers with error 403.
+    pub ready_at: f64 = 0.0
 }
 
 /// What yt-dlp is asked to look for in SponsorBlock.
@@ -152,15 +153,15 @@ priv fn flag_at(v: std.json.Value, key: str) -> bool {
     if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false }
 }
 
+/// What is said of a cookie beside it, as yt-dlp always writes it.
+priv const ABOUT_COOKIES: [str; 6] = ["Domain", "Path", "Expires", "Version", "Max-Age", "SameSite"]
+
 /// yt-dlp writes cookies as `a=b; Domain=x; Path=/; c=d`; a request sends only the names and values.
 pub fn cookie_header(cookies: str) -> str {
     let out = ""
     for part in cookies.split("; ") {
         let name = (part.split_once("=") catch { NotFound { .. } => continue }).before
-        // yt-dlp always writes attribute names this way.
-        let skip = false
-        for word in ["Domain", "Path", "Expires", "Version", "Max-Age", "SameSite"] { if name.trim() == word { skip = true } }
-        if skip { continue }
+        if ABOUT_COOKIES.any({ x => name.trim() == x }) { continue }
         if out.len() > 0 { out.push("; ") }
         out.push(plain_cookie(part.trim()))
     }
@@ -220,7 +221,8 @@ priv fn stream_of(f: std.json.Value) -> Option<Stream> {
     let id = text_at(f, "format_id")
     .Some(Stream {
         drc: id.contains("-drc")
-        id, url, ext, vcodec, acodec, hls
+        has_audio: acodec != "none"
+        id, url, vcodec, acodec, hls
         language: text_at(f, "language")
         headers: headers_of(f)
         ready_at: num_at(f, "available_at")
@@ -229,7 +231,6 @@ priv fn stream_of(f: std.json.Value) -> Option<Stream> {
         kbps: num_at(f, "tbr"), channels: num_at(f, "audio_channels"), lang: num_at(f, "language_preference")
         hdr: range.len() > 0 && range != "SDR"
         has_video: !sound_only
-        has_audio: text_at(f, "acodec") != "none"
     })
 }
 
@@ -299,7 +300,7 @@ pub fn Media.of_file(bytes: [u8], path: str) -> Media fails { Fault } {
     let root = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { .. } => fail .Said("ffprobe answered with something Klisha does not understand") }
     let name = file_title(path)
     let parts = name.rsplit_once(".") catch { NotFound { .. } => std.text.Pair { before: name.clone(), after: "" } }
-    let s = Stream { id: "file", url: path.clone(), ext: parts.after.lower() }
+    let s = Stream { id: "file", url: path.clone() }
     let m = Media { title: parts.before.clone() }
     if root.get_view("format") is .Some(f) { m.duration = said_num(f, "duration"); s.kbps = said_num(f, "bit_rate") / 1000.0; s.bytes = said_num(f, "size") }
     let tracks: u64 = 0
@@ -387,7 +388,9 @@ priv fn before(a: [f64], b: [f64]) -> bool {
     false
 }
 
-priv fn on(x: bool) -> f64 { if x { 1.0 } else { 0.0 } }
+priv fn ranked(a: [f64], b: [f64]) -> Ordering { if before(a, b) { .Less } else if before(b, a) { .Greater } else { .Equal } }
+
+fn on(x: bool) -> f64 { if x { 1.0 } else { 0.0 } }
 
 /// Files come faster than lists of small ones, and HDR needs a screen for it.
 priv fn Stream.worth(s: Stream) -> [f64; 6] { [s.lines(), -on(s.hdr), s.fps, -s.rank(), on(!s.hls), s.kbps] }
@@ -398,12 +401,18 @@ priv fn Stream.sound_worth(s: Stream) -> [f64; 6] {
 }
 
 /// The best separate sound track.
-pub fn Media.sound(m: Media) -> Option<u64> {
+pub fn Media.sound(m: Media) -> Option<u64> { m.best_sound(false) }
+
+/// The same, or with `listed` the best in a playlist of its own. yt-dlp names the better of two alike last there.
+priv fn Media.best_sound(m: Media, listed: bool) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..m.streams.len() {
         let s = m.streams[i].clone()
-        if s.has_video || !s.has_audio { continue }
-        if best is .Some(j) { if !before(s.sound_worth(), m.streams[j].sound_worth()) { continue } }
+        if s.has_video || !s.has_audio || (listed && !s.hls) { continue }
+        if best is .Some(j) {
+            let (new, old) = (s.sound_worth(), m.streams[j].sound_worth())
+            if before(old, new) || (!listed && !before(new, old)) { continue }
+        }
         best = .Some(i)
     }
     best
@@ -411,11 +420,12 @@ pub fn Media.sound(m: Media) -> Option<u64> {
 
 priv fn main_part(language: str) -> str { (language.split_once("-") catch { NotFound { .. } => return language.clone() }).before }
 
-/// Whether the sound inside this picture's file is dubbing, while the film's own sound is there apart.
-priv fn Media.dubbed(m: Media, s: Stream) -> bool {
-    let .Some(i) = m.sound() else { return false }
+/// Whether the sound inside this picture's file will do: it is there, and is not dubbing while the film's own is there apart.
+priv fn Media.speaks(m: Media, s: Stream) -> bool {
+    if !s.has_audio { return false }
+    let .Some(i) = m.sound() else { return true }
     let own = m.streams[i].language.clone()
-    s.has_audio && s.language.len() > 0 && own.len() > 0 && main_part(s.language) != main_part(own)
+    s.language.len() == 0 || own.len() == 0 || main_part(s.language) == main_part(own)
 }
 
 /// What sound takes when nobody says.
@@ -442,13 +452,13 @@ priv fn Media.picture_kbps(m: Media, s: Stream) -> f64 {
 priv fn Media.choose(mut m: Media) {
     let order: Vec<u64> = []
     for i in 0..m.streams.len() { if m.streams[i].has_video { order.push(i) } }
-    order.sort_by { a, b => if before(m.streams[a].worth(), m.streams[b].worth()) { .Less } else if before(m.streams[b].worth(), m.streams[a].worth()) { .Greater } else { .Equal } }
+    order.sort_by { a, b => ranked(m.streams[a].worth(), m.streams[b].worth()) }
     let sound = m.sound()
     let own = m.streams[order[0]].clone()
     let kbps = m.picture_kbps(own)
     let thrift = if own.codec() is .Some(c) { c.thrift() } else { 1.0 }
     let src = Source { width: own.width, height: own.height, fps: own.fps, audio: own.has_audio || sound is .Some(_), codec: own.codec(), own_kbps: kbps, kbps: kbps * thrift, audio_kbps: m.sound_kbps(own) }
-    let picks: Vec<Pick> = [Pick { picture: order[0], sound: if own.has_audio && !m.dubbed(own) { .None } else { sound } }]
+    let picks: Vec<Pick> = [Pick { picture: order[0], sound: if m.speaks(own) { .None } else { sound } }]
     // H.264 first, and of the same size and codec only the best.
     for rank in 0..5 {
         for i in order {
@@ -457,7 +467,7 @@ priv fn Media.choose(mut m: Media) {
             if s.rank() != rank.to_f64() || s.lines() <= 0.0 || s.lines() >= own.lines() || rate <= 0.0 { continue }
             if src.ready.any({ r => r.lines() == s.lines() && std.f64.round(r.fps) == std.f64.round(s.fps) && r.codec == s.codec() }) { continue }
             src.ready.push(Ready { width: s.width, height: s.height, fps: s.fps, kbps: rate, codec: s.codec() })
-            picks.push(Pick { picture: i, sound: if s.has_audio && !m.dubbed(s) { .None } else { sound } })
+            picks.push(Pick { picture: i, sound: if m.speaks(s) { .None } else { sound } })
         }
     }
     m.source = move src
@@ -489,7 +499,7 @@ pub fn Media.looks(m: Media) -> Vec<Look> {
             if before([-on(s.hdr), look.fps, -s.rank()], [-on(m.streams[j].hdr), looks[n].fps, -m.streams[j].rank()]) { looks[n] = look }
         } else { looks.push(look) }
     }
-    looks.sort_by { a, b => if before([a.lines, a.fps], [b.lines, b.fps]) { .Less } else if before([b.lines, b.fps], [a.lines, a.fps]) { .Greater } else { .Equal } }
+    looks.sort_by { a, b => ranked([a.lines, a.fps], [b.lines, b.fps]) }
     looks
 }
 
@@ -508,33 +518,24 @@ priv fn Look.nearness(l: Look, wanted: Settings) -> [f64; 3] {
     [on(fits), if fits { l.lines } else { -l.lines }, if wanted.preview_fps > 0.0 { -std.f64.abs(l.fps - wanted.preview_fps) } else { l.fps }]
 }
 
-/// The best sound in a playlist of its own. yt-dlp names the better of two alike last.
-priv fn Media.listed_sound(m: Media) -> Option<u64> {
-    let best: Option<u64> = .None
-    for i in 0..m.streams.len() {
-        let s = m.streams[i].clone()
-        if s.has_video || !s.has_audio || !s.hls { continue }
-        if best is .Some(j) { if before(m.streams[j].sound_worth(), s.sound_worth()) { continue } }
-        best = .Some(i)
-    }
-    best
-}
-
 /// What the player opens for the quality in the settings: a playlist, a single file, or a silent picture next to its
 /// sound track.
 pub fn Media.preview(m: Media, wanted: Settings) -> Option<Preview> {
     let .Some(look) = m.look(wanted) else { return .None }
     let s = m.streams[look.stream].clone()
-    let sound: Option<u64> = if s.has_audio && !m.dubbed(s) { Option.None } else if s.hls { m.listed_sound() } else { m.sound() }
-    .Some(Preview { video: s.url, audio: if sound is .Some(j) { m.streams[j].url.clone() } else { "" }, headers: s.headers })
+    let sound: Option<u64> = if m.speaks(s) { Option.None } else if s.hls { m.best_sound(true) } else { m.sound() }
+    .Some(Preview { video: s.url, audio: if sound is .Some(j) { m.streams[j].url.clone() } else { "" }, headers: s.headers, ready_at: m.out_at(look.stream, sound) })
 }
+
+/// What a version of the film is taken from.
+priv fn Media.pick(m: Media, version: Option<u64>) -> Pick { m.picks[if version is .Some(i) { i + 1 } else { 0 }] }
 
 /// The arguments that copy just the wanted part of the streams to `out`, from the key picture before it.
 /// The file says where to begin showing it.
 pub fn Media.fetch_args(m: Media, version: Option<u64>, start: f64, seconds: f64, out: str) -> Vec<str> {
-    let pick = m.picks[if version is .Some(i) { i + 1 } else { 0 }]
+    let pick = m.pick(version)
     let picture = m.streams[pick.picture].clone()
-    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    let args: Vec<str> = []
     push_input(mut args, picture, start)
     let acodec = picture.acodec.clone()
     if pick.sound is .Some(i) {
@@ -553,9 +554,14 @@ pub fn Media.fetch_args(m: Media, version: Option<u64>, start: f64, seconds: f64
 
 /// Unix time from which the site gives out what `version` needs, or 0.
 pub fn Media.ready_at(m: Media, version: Option<u64>) -> f64 {
-    let pick = m.picks[if version is .Some(i) { i + 1 } else { 0 }]
-    let at = m.streams[pick.picture].ready_at
-    if pick.sound is .Some(i) { at = std.num.max(at, m.streams[i].ready_at) }
+    let pick = m.pick(version)
+    m.out_at(pick.picture, pick.sound)
+}
+
+/// The same for a picture and its sound.
+priv fn Media.out_at(m: Media, picture: u64, sound: Option<u64>) -> f64 {
+    let at = m.streams[picture].ready_at
+    if sound is .Some(i) { at = std.num.max(at, m.streams[i].ready_at) }
     // A second to spare, since the site's clock and this one differ.
     if at > 0.0 { at + 1.0 } else { 0.0 }
 }
@@ -574,7 +580,7 @@ priv fn push_input(mut args: Vec<str>, s: Stream, start: f64) {
 
 /// Encodes the clip as planned, without the parts in `cuts`. H.264 and HEVC go through the Mac's own encoders, for which `plan.blood` reckons its rates.
 pub fn encode_args(p: Plan, cuts: Vec<(f64, f64)>, input: str, out: str) -> Vec<str> {
-    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", input.clone()]
+    let args: Vec<str> = ["-i", input.clone()]
     add(mut args, ["-t", secs(p.seconds), "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1"])
     let (picture, sound) = ("", "")
     if cuts.len() > 0 {
@@ -598,6 +604,6 @@ pub fn encode_args(p: Plan, cuts: Vec<(f64, f64)>, input: str, out: str) -> Vec<
         _ => add(mut args, ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-profile:v", "high"])
     }
     add(mut args, ["-b:v", "${whole(p.video_kbps)}k", "-g", whole(p.fps * 4.0)])
-    add(mut args, ["-c:a", "aac", "-ac", "2", "-b:a", "${whole(if p.audio_kbps > 0.0 { p.audio_kbps } else { 128.0 })}k", "-movflags", "+faststart", out.clone()])
+    add(mut args, ["-c:a", "aac", "-ac", "2", "-b:a", "${whole(if p.audio_kbps > 0.0 { p.audio_kbps } else { USUAL_SOUND })}k", "-movflags", "+faststart", out.clone()])
     args
 }

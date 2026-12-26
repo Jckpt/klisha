@@ -13,7 +13,7 @@ pub service Player {
     fn seen() -> Seen
     /// Why the film cannot be shown, in the words of mpv.
     fn why() -> str
-    /// Puts the film where the screen wants it, at a volume from 0 to 1 and `speed` times as fast as it is, in a window that keeps its shape.
+    /// Puts the film where the screen wants it, at a volume from 0 to 1 and `speed` times as fast as it is.
     fn show(screen: Screen, volume: f64, speed: f64)
     /// Until a film shows there is smoke in its place. A picture on the web comes out of it, or none when the name is empty.
     fn dusk(tab: u64, picture: str)
@@ -21,11 +21,13 @@ pub service Player {
     fn coats(list: Vec<Coat>, beat: f64)
     /// Puts a small picture `left` from the left side of the window and `foot` above its bottom, or takes it away.
     fn peek(left: f64, foot: f64, tile: Option<Tile>)
+    /// Hides the pointer while it is over the film, until it moves.
+    fn hush(on: bool)
     fn play(on: bool)
     fn seek(at: f64)
 }
 
-/// What the Mac does with files and the clipboard.
+/// What the Mac does with files, the clipboard, the web and the pointer, and with the window.
 pub service Desk {
     /// Copies a file to Downloads, with its subtitles beside it if there are any. Says where it is then.
     fn save(file: str, words: str, name: str) -> str fails { Fault }
@@ -34,7 +36,7 @@ pub service Desk {
     fn clipboard() -> str
     /// Asks for a film on the disk. Empty when the person changed their mind.
     fn choose() -> str
-    /// Files and links that were dropped on the window since the last look.
+    /// Files and links that were dropped on the window, or opened with the app, since the last look.
     fn dropped() -> Vec<str>
     /// Whether something that can be dropped is over the window.
     fn dragged() -> bool
@@ -42,8 +44,15 @@ pub service Desk {
     fn middle() -> Option<Spot>
     /// Where the pointer is, which may be outside.
     fn pointer() -> Spot
-    /// Whether the space bar is down.
+    /// Whether the space bar is down, and whether the button of the mouse is, over the window.
     fn space() -> bool
+    fn held() -> bool
+    /// Has the window go with the pointer until that lets go.
+    fn carry()
+    /// Puts the window on the full screen, or takes it back.
+    fn fill()
+    /// Asks whether to end the app with an export under way.
+    fn sure() -> bool
     /// The sign of a site, `SIGN` wide and high in RGBA, or nothing while there is none. The first call has it fetched.
     fn sign(site: str) -> Vec<u8>
     /// What the web says at a place, or nothing while it has not answered. The first call asks.
@@ -52,9 +61,9 @@ pub service Desk {
 
 pub const SIGN: u64 = 32
 
-/// A place from the top left of a window that is `wide`.
+/// A place from the top left of a window that is `wide` and `tall`.
 @derive(Copy, Eq, Show)
-pub struct Spot { pub x: f32, pub y: f32, pub wide: f32 }
+pub struct Spot { pub x: f32, pub y: f32, pub wide: f32, pub tall: f32 = 0.0 }
 
 @derive(Copy, Eq, Show)
 pub enum Screen { Hidden, Trim, Export, Full }
@@ -78,28 +87,35 @@ pub struct Seen {
     pub height: f64 = 0.0
     /// Whether the film plays and the pointer has rested for a while.
     pub alone: bool = false
-    /// Whether the window has the look of the full screen.
-    pub filled: bool = false
+    /// Whether the pointer is over the film.
+    pub over: bool = false
+    /// Whether the window is on the full screen.
+    pub whole: bool = false
     /// Whether the film was opened and does not show whole yet.
     pub dim: bool = false
 }
 
+/// The first `n` bytes of what the Mac wrote.
+priv fn said(room: Vec<u8>, n: i64) -> str { std.text.from_utf8_lossy(room[0..n.to_u64()]) }
+
+priv fn spot(at: [f64]) -> Spot { Spot { x: at[0].to_f32(), y: at[1].to_f32(), wide: at[2].to_f32(), tall: at[3].to_f32() } }
+
 pub layer Player.Live: Player needs { Mac } {
     fn tab(id: u64) { Mac.tab(id.to_i64()) }
     fn forget(id: u64) { Mac.forget(id.to_i64()) }
-    fn open(film: Preview) -> bool { Mac.open(film.video, film.audio, film.headers) == 1 }
+    fn open(film: Preview) -> bool { Mac.open(film.video, film.audio, film.headers, film.ready_at) == 1 }
     fn why() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.why(mut room).to_u64()
-        std.text.from_utf8_lossy(room[0..n])
+        let n = Mac.why(mut room)
+        said(room, n)
     }
     fn close() { Mac.close() }
     fn seen() -> Seen {
         let film: Film = match Mac.state() { 0 => .Nothing, 1 => .Loading, 2 => .Ready, _ => .Broken }
-        let (filled, dim) = (Mac.filled() == 1, Mac.dim() == 1)
-        if film != .Ready { return Seen { film, waiting: film == .Loading, filled, dim } }
+        let (whole, dim, over) = (Mac.whole() == 1, Mac.dim() == 1, Mac.over() == 1)
+        if film != .Ready { return Seen { film, waiting: film == .Loading, whole, dim, over } }
         let seeking = Mac.seeking() == 1
-        Seen { film, seeking, waiting: seeking || Mac.waiting() == 1, playing: Mac.playing() == 1, at: Mac.time(), duration: Mac.duration(), width: Mac.width(), height: Mac.height(), alone: Mac.alone() == 1, filled, dim }
+        Seen { film, seeking, waiting: seeking || Mac.waiting() == 1, playing: Mac.playing() == 1, at: Mac.time(), duration: Mac.duration(), width: Mac.width(), height: Mac.height(), alone: Mac.alone() == 1, whole, dim, over }
     }
     fn show(screen: Screen, volume: f64, speed: f64) {
         // Ears hear equal steps when the squares are even.
@@ -121,6 +137,7 @@ pub layer Player.Live: Player needs { Mac } {
         let (w, h) = t.size()
         Mac.peek(t.sheet, t.headers, t.col.to_i32(), t.row.to_i32(), t.cols.to_i32(), t.height / t.width, left, foot, w, h)
     }
+    fn hush(on: bool) { Mac.hush(if on { 1 } else { 0 }) }
     fn play(on: bool) { Mac.play(if on { 1 } else { 0 }) }
     fn seek(at: f64) { Mac.seek(at) }
 }
@@ -128,44 +145,55 @@ pub layer Player.Live: Player needs { Mac } {
 pub layer Desk.Live: Desk needs { Mac } {
     fn save(file: str, words: str, name: str) -> str fails { Fault } {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.save(file, words, name, mut room).to_u64()
+        let n = Mac.save(file, words, name, mut room)
         if n == 0 { fail .Unsaved }
-        std.text.from_utf8_lossy(room[0..n])
+        said(room, n)
     }
     fn reveal(file: str) { Mac.reveal(file) }
     fn clipboard() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.paste(mut room).to_u64()
-        std.text.from_utf8_lossy(room[0..n])
+        let n = Mac.paste(mut room)
+        said(room, n)
     }
     fn choose() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.choose(mut room).to_u64()
-        std.text.from_utf8_lossy(room[0..n])
+        let n = Mac.choose(mut room)
+        said(room, n)
     }
     fn dragged() -> bool { Mac.dragged() == 1 }
     fn space() -> bool { Mac.space() == 1 }
+    fn held() -> bool { Mac.held() == 1 }
+    fn carry() { Mac.carry() }
+    fn fill() { Mac.fill() }
+    fn sure() -> bool { Mac.sure() == 1 }
     fn sign(site: str) -> Vec<u8> {
         let room: Vec<u8> = Vec.filled(SIGN * SIGN * 4, 0)
         if Mac.sign(site, mut room) == 1 { room } else { [] }
     }
     fn page(at: str) -> str {
         let room: Vec<u8> = Vec.filled(16384, 0)
-        let n = Mac.page(at, mut room).to_u64()
-        std.text.from_utf8_lossy(room[0..n])
+        let n = Mac.page(at, mut room)
+        said(room, n)
     }
-    fn middle() -> Option<Spot> { if Mac.middle() == 1 { .Some(Spot { x: Mac.middle_x().to_f32(), y: Mac.middle_y().to_f32(), wide: Mac.wide().to_f32() }) } else { .None } }
-    fn pointer() -> Spot { Spot { x: Mac.pointer_x().to_f32(), y: Mac.pointer_y().to_f32(), wide: Mac.wide().to_f32() } }
+    fn middle() -> Option<Spot> {
+        let at: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        if Mac.middle(mut at) == 1 { .Some(spot(at)) } else { .None }
+    }
+    fn pointer() -> Spot {
+        let at: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        Mac.pointer(mut at)
+        spot(at)
+    }
     fn dropped() -> Vec<str> {
         let room: Vec<u8> = Vec.filled(65536, 0)
-        let n = Mac.dropped(mut room).to_u64()
-        if n == 0 { [] } else { std.text.from_utf8_lossy(room[0..n]).split("\n") }
+        let n = Mac.dropped(mut room)
+        if n == 0 { [] } else { said(room, n).split("\n") }
     }
 }
 
 pub extern service Mac {
     @target(os = "macos")
-    fn open(video: [u8], audio: [u8], headers: [u8]) -> i32 = "klisha_open"
+    fn open(video: [u8], audio: [u8], headers: [u8], ready_at: f64) -> i32 = "klisha_open"
     @target(os = "macos")
     fn tab(id: i64) = "klisha_tab"
     @target(os = "macos")
@@ -214,8 +242,17 @@ pub extern service Mac {
     fn peek(sheet: [u8], headers: [u8], col: i32, row: i32, cols: i32, tall: f64, left: f64, foot: f64, w: f64, h: f64) = "klisha_peek"
     @target(os = "macos")
     fn alone() -> i32 = "klisha_alone"
+    fn over() -> i32 = "klisha_over"
     @target(os = "macos")
-    fn filled() -> i32 = "klisha_filled"
+    fn whole() -> i32 = "klisha_whole"
+    @target(os = "macos")
+    fn fill() = "klisha_fill"
+    @target(os = "macos")
+    fn held() -> i32 = "klisha_held"
+    @target(os = "macos")
+    fn carry() = "klisha_carry"
+    @target(os = "macos")
+    fn sure() -> i32 = "klisha_sure"
     @target(os = "macos")
     fn play(on: i32) = "klisha_play"
     @target(os = "macos")
@@ -229,18 +266,13 @@ pub extern service Mac {
     fn choose(mut out: [u8]) -> i64 = "klisha_choose"
     @target(os = "macos")
     fn dragged() -> i32 = "klisha_dragged"
+    /// These two tell `x`, `y`, `wide` and `tall` of a `Spot`.
     @target(os = "macos")
-    fn middle() -> i32 = "klisha_middle"
+    fn middle(mut out: [f64]) -> i32 = "klisha_middle"
     @target(os = "macos")
-    fn middle_x() -> f64 = "klisha_middle_x"
+    fn pointer(mut out: [f64]) = "klisha_pointer"
     @target(os = "macos")
-    fn middle_y() -> f64 = "klisha_middle_y"
-    @target(os = "macos")
-    fn pointer_x() -> f64 = "klisha_pointer_x"
-    @target(os = "macos")
-    fn pointer_y() -> f64 = "klisha_pointer_y"
-    @target(os = "macos")
-    fn wide() -> f64 = "klisha_wide"
+    fn hush(on: i32) = "klisha_hush"
     /// Copies what was dropped into `out`, a line each, and returns its length. It is told once.
     @target(os = "macos")
     fn dropped(mut out: [u8]) -> i64 = "klisha_dropped"

@@ -1,18 +1,19 @@
 #import "coat.h"
-#import "dusk.h"
 
-enum { MOST = 64 };
 static const double GLEAM = 2.27;     // how long it takes from one gleam to the next, in seconds
 
-// These are the springs of `view.blood`: they slow down evenly and never go too far.
+static const double RESTS = 2.5;      // after so many times its length a spring stands still
+enum { FULL = 0x484848, BROKE = 0x5a2224 };  // what an export fills its tab with, and one that failed
+
+// These are the springs of `tabs.blood`: they slow down evenly and never go too far.
 typedef struct { double to, off, speed, since, takes; } Spring;
 
 static double pull(Spring s) { return 2 * M_PI / s.takes; }
 static double at(Spring s, double now) {
     double t = now - s.since;
-    return t > s.takes * 2.5 ? s.to : s.to + (s.off + (s.speed + pull(s) * s.off) * t) * exp(-pull(s) * t);
+    return t > s.takes * RESTS ? s.to : s.to + (s.off + (s.speed + pull(s) * s.off) * t) * exp(-pull(s) * t);
 }
-static bool moves(Spring s, double now) { return s.off != 0 && now - s.since <= s.takes * 2.5; }
+static bool moves(Spring s, double now) { return s.off != 0 && now - s.since <= s.takes * RESTS; }
 static Spring rest(double to) { return (Spring){ .to = to, .takes = 1 }; }
 static void aim(Spring *s, double to, double takes, double now) {
     if (to == s->to) return;
@@ -63,33 +64,16 @@ fragment float4 dots(Spot in [[stage_in]], constant Tab *tabs [[buffer(0)]], con
 )";
 
 @implementation KlishaCoats {
-    CAMetalLayer *_dots;
-    id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _way;
-    CADisplayLink *_link;
     Worn _all[MOST];
     int _count;
     double _beat;
 }
 
-// Clicks go through to the Blood view underneath.
-- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
-
-- (instancetype)initWithFrame:(NSRect)frame {
-    self = [super initWithFrame:frame];
-    self.wantsLayer = YES;
-    self.hidden = YES;
-    id<MTLDevice> card = MTLCreateSystemDefaultDevice();
-    _way = klisha_way(card, SHADER);
-    _queue = [card newCommandQueue];
-    _dots = klisha_layer(card);
-    [self.layer addSublayer:_dots];
-    return self;
-}
+- (instancetype)initWithFrame:(NSRect)frame { return [super initWithFrame:frame shader:SHADER]; }
 
 - (void)put:(const Coat *)list count:(int)count beat:(double)beat {
     double now = CACurrentMediaTime();
-    bool slides = beat != _beat && beat != 0, other = count != _count;
+    bool slides = beat != _beat && beat != 0, other = false;
     _beat = beat;
     Worn before[MOST];
     int had = _count;
@@ -100,44 +84,38 @@ fragment float4 dots(Spot in [[stage_in]], constant Tab *tabs [[buffer(0)]], con
         Worn w = { .coat = { .tab = -1 } };
         for (int k = 0; k < had; k++) if (before[k].coat.tab == c.tab) w = before[k];
         bool fresh = w.coat.tab < 0;
-        if (fresh && c.left < 0) { other = true; continue; }
-        if (c.left < 0) { Coat last = w.coat; c.left = last.left; c.wide = 0; c.kind = last.kind; c.part = last.part; c.ground = last.ground; }
-        other = other || fresh || c.left != w.coat.left || c.wide != w.coat.wide || c.kind != w.coat.kind || c.part != w.coat.part || c.ground != w.coat.ground;
+        if (fresh && c.left < 0) continue;
+        if (c.left < 0) { c = w.coat; c.wide = 0; }
+        bool turns = c.kind != w.coat.kind;
+        other = other || fresh || turns || c.left != w.coat.left || c.wide != w.coat.wide || c.part != w.coat.part || c.ground != w.coat.ground;
         if (fresh) {
             // One that is seen again looks as it did.
-            w = (Worn){ .left = rest(c.left), .wide = rest(c.wide), .part = rest(c.part), .soak = rest(c.kind == GREEN), .green = now };
+            w = (Worn){ .left = rest(c.left), .wide = rest(c.wide), .part = rest(c.part), .soak = rest(c.kind == GREEN), .green = now, .fill = FULL };
         } else {
             if (slides || !c.wide) { aim(&w.left, c.left, 0.2, now); aim(&w.wide, c.wide, 0.2, now); }
             else if (c.left != w.coat.left || c.wide != w.coat.wide) { w.left = rest(c.left); w.wide = rest(c.wide); }
-            if (c.kind == GREEN && w.coat.kind != GREEN) w.green = now;
+            if (c.kind == GREEN && turns) w.green = now;
             // An export that begins does so from the left, and one that is done stays full until the green is there.
-            if (c.kind == FILLS && w.coat.kind != FILLS) w.part = rest(0);
+            if (c.kind == FILLS && turns) w.part = rest(0);
             if (c.kind == FILLS || c.kind == FAILED) aim(&w.part, c.part, 0.4, now);
-            else if (c.kind == GREEN && w.coat.kind != GREEN) w.part = rest(1);
+            else if (c.kind == GREEN && turns) w.part = rest(1);
             aim(&w.soak, c.kind == GREEN, c.kind == GREEN ? 0.7 : 0.5, now);
         }
-        if (c.kind == FILLS || c.kind == FAILED) w.fill = c.kind == FAILED ? 0x5a2224 : 0x484848;
-        else if (fresh) w.fill = 0x484848;
+        // One that is green or bare now goes on in the colour it had, until that has fallen apart.
+        if (c.kind == FILLS || c.kind == FAILED) w.fill = c.kind == FAILED ? BROKE : FULL;
         w.coat = c;
         _all[_count++] = w;
     }
+    other = other || _count != had;
     if (self.hidden != !_count) { self.hidden = !_count; other = true; }
     NSSize s = self.bounds.size;
     double k = self.window.backingScaleFactor ?: 2;
     CGSize size = CGSizeMake(round(s.width * k), round(s.height * k));
     if (!CGSizeEqualToSize(_dots.drawableSize, size)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _dots.drawableSize = size;
-        _dots.frame = self.bounds;
-        [CATransaction commit];
+        [self resize:size to:self.bounds];
         other = true;
     }
-    if (_count && !_link && _way) {
-        _link = [self displayLinkWithTarget:self selector:@selector(tick:)];
-        [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    }
-    _link.paused = !_count || ![self stirs:now];
+    [self run:[self stirs:now]];
     if (other) [self draw:true];
 }
 
@@ -150,7 +128,7 @@ fragment float4 dots(Spot in [[stage_in]], constant Tab *tabs [[buffer(0)]], con
 }
 
 - (void)tick:(CADisplayLink *)link {
-    if (self.window.occlusionState & NSWindowOcclusionStateVisible) [self draw:false];
+    [super tick:link];
     // The last picture is that of where all has come to.
     link.paused = ![self stirs:CACurrentMediaTime()];
 }
@@ -163,19 +141,18 @@ fragment float4 dots(Spot in [[stage_in]], constant Tab *tabs [[buffer(0)]], con
         Worn w = _all[i];
         bool green = w.coat.kind == GREEN;
         double soak = at(w.soak, now);
-        tabs[i] = (Tab){ at(w.left, now), MAX(0, at(w.wide, now)), w.coat.kind == BARE || (green && soak > 0.995) ? -1 : at(w.part, now),
+        tabs[i] = (Tab){ at(w.left, now), MAX(0, at(w.wide, now)), w.coat.kind == BARE ? -1 : at(w.part, now),
                          soak > 0.995 ? 1 : soak < 0.005 ? 0 : soak, green, fmod(MAX(0, now - w.green - 0.3), GLEAM) / GLEAM, w.coat.ground, w.fill };
     }
     Room room = { self.bounds.size.width, self.bounds.size.height };
     int count = _count;
     const Tab *first = tabs;
-    klisha_present(_dots, _queue, along, ^(id<MTLRenderCommandEncoder> pen) {
-        [pen setRenderPipelineState:self->_way];
+    [self present:along with:^(id<MTLRenderCommandEncoder> pen) {
         [pen setVertexBytes:first length:sizeof(Tab) * count atIndex:0];
         [pen setVertexBytes:&room length:sizeof room atIndex:1];
         [pen setFragmentBytes:first length:sizeof(Tab) * count atIndex:0];
         [pen setFragmentBytes:&room length:sizeof room atIndex:1];
         [pen drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:count];
-    });
+    }];
 }
 @end

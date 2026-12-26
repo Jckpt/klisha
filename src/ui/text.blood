@@ -4,11 +4,7 @@ namespace klisha
 pub fn whole(x: f64) -> str { "${(x + 0.5).to_i64()}" }
 
 /// Seconds with milliseconds, the way ffmpeg reads them.
-pub fn secs(x: f64) -> str {
-    let out = ""
-    std.text.push_f64_trimmed(mut out, std.num.max(x, 0.0), 3)
-    out
-}
+pub fn secs(x: f64) -> str { decimal(std.num.max(x, 0.0), 3) }
 
 /// A number for reading: at most `places` decimals.
 pub fn decimal(x: f64, places: u8) -> str {
@@ -20,14 +16,9 @@ pub fn decimal(x: f64, places: u8) -> str {
 /// `1:02:03.4`, `2:03.4` or `0:03.4`.
 pub fn clock(t: f64) -> str {
     let tenths = (std.num.max(t, 0.0) * 10.0 + 0.5).to_u64()
-    let s = tenths / 10 % 60
-    let m = tenths / 600 % 60
-    let h = tenths / 36_000
-    let pad = if s < 10 { "0" } else { "" }
-    let tail = "${pad}${s}.${tenths % 10}"
-    if h == 0 { return "${m}:${tail}" }
-    let mpad = if m < 10 { "0" } else { "" }
-    "${h}:${mpad}${m}:${tail}"
+    let (h, m) = (tenths / 36_000, tenths / 600 % 60)
+    let tail = "${two(tenths / 10 % 60)}.${tenths % 10}"
+    if h == 0 { "${m}:${tail}" } else { "${h}:${two(m)}:${tail}" }
 }
 
 priv fn two(x: u64) -> str { if x < 10 { "0${x}" } else { "${x}" } }
@@ -57,6 +48,17 @@ pub fn number(text: str) -> Option<f64> {
     .Some(x)
 }
 
+/// The words of `text` that fit in `most` bytes.
+pub fn brief(text: str, most: u64) -> str {
+    let short = ""
+    for word in text.split_whitespace() {
+        if short.len() + word.len() > most { short.push(" …"); break }
+        if short.len() > 0 { short.push(" ") }
+        short.push(word)
+    }
+    short
+}
+
 /// The page's title as a file name every system accepts.
 pub fn title_name(title: str) -> str {
     let clean = title.clone()
@@ -73,7 +75,6 @@ pub fn title_name(title: str) -> str {
 }
 
 pub fn file_name(name: str, start: f64, end: f64) -> str {
-    let a = clock(start).replace(":", ".")
-    let b = clock(end).replace(":", ".")
-    "${title_name(name)} (${a}-${b}).mp4"
+    let part = "${clock(start)}-${clock(end)}"
+    "${title_name(name)} (${part.replace(":", ".")}).mp4"
 }

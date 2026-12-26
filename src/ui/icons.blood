@@ -1,4 +1,4 @@
-/// The icons of the browser extension: Lucide's, some with a dotted line or a number added.
+/// The icons of the app: Lucide's, some of them changed.
 /// Drawn in Lucide's own square of 24 by 24.
 namespace klisha
 
@@ -16,20 +16,20 @@ priv struct Pen {
 
 priv fn Pen.at(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * p.size, y * p.size) }
 
-priv fn Pen.stroke(p: Pen, caps: u32) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: 2.0 * p.size, ink: p.ink, caps } }
+priv fn Pen.stroke(p: Pen) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: 2.0 * p.size, ink: p.ink, caps: ui.CAP_ROUND } }
 
 /// A line through all of `at`.
 priv fn trace(mut c: ui.canvas.Ctx, p: Pen, at: [(f32, f32)]) {
     for i in 1..at.len() {
         let (ax, ay) = at[i - 1]
         let (bx, by) = at[i]
-        c.line(p.at(ax, ay), p.at(bx, by), p.stroke(ui.CAP_ROUND))
+        c.line(p.at(ax, ay), p.at(bx, by), p.stroke())
     }
 }
 
 /// A part of a circle, from one angle to the other. They grow clockwise from three o'clock.
 priv fn bow(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32, from: f32, to: f32) {
-    c.arc(p.at(x, y), r * p.size, from, to, p.stroke(ui.CAP_ROUND))
+    c.arc(p.at(x, y), r * p.size, from, to, p.stroke())
 }
 
 /// A place counted from the middle, turned by an eighth against the clock.
@@ -128,7 +128,7 @@ priv fn sketch(mut c: ui.canvas.Ctx, p: Pen, icon: Icon) {
         }
         .Close => { trace(mut c, p, [(18.0, 6.0), (6.0, 18.0)]); trace(mut c, p, [(6.0, 6.0), (18.0, 18.0)]) }
         .Plus => { trace(mut c, p, [(5.0, 12.0), (19.0, 12.0)]); trace(mut c, p, [(12.0, 5.0), (12.0, 19.0)]) }
-        // A clipboard.
+        // A strip of film.
         .Film => {
             panel(mut c, p, 3.0, 3.0, 21.0, 21.0, 2.0)
             for x in [7.0f32, 17.0] { trace(mut c, p, [(x, 3.0), (x, 21.0)]) }

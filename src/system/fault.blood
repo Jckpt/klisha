@@ -1,13 +1,14 @@
-/// Everything that can go wrong outside the panel. Functions say so in `fails { Fault }`, `run.blood`
-/// decides what to do about it, and only the window turns it into words.
+/// Everything that can go wrong outside the panel. Functions say so in `fails { Fault }`, and `run.blood`
+/// decides what to do about it and puts it into words.
 namespace klisha
 
 @derive(Eq, Show)
 pub enum Fault {
-    /// A program is not installed, cannot be started, ended badly, or went quiet.
+    /// A program that is not installed.
     Missing(str)
     NotStarted(str)
     Ended { tool: str, code: u64 }
+    /// It went quiet.
     Stuck(str)
     /// What a program complained with, in its own words.
     Said(str)
@@ -29,6 +30,9 @@ pub fn Fault.passes(f: Fault) -> bool {
         _ => false
     }
 }
+
+/// Whether the site wants somebody to be signed in. yt-dlp then tells how to give it cookies.
+pub fn Fault.asks_who(f: Fault) -> bool { f is .Said(text) && text.contains("--cookies") }
 
 /// The fault in words, for a person.
 pub fn Fault.say(f: Fault) -> str {

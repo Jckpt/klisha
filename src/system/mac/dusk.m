@@ -5,60 +5,6 @@ enum { WIDE = 320, HIGH = 180 };      // how large a picture is kept
 
 typedef struct { float w, h, time, seen, dawn; } Moment;
 
-static NSString *const BAR = @R"(
-#include <metal_stdlib>
-using namespace metal;
-// In which order the dots of a square of 8 by 8 are lit.
-static float bar(uint2 dot) {
-    uint order = 0;
-    for (uint i = 0; i < 3; i++) order = order << 2 | (((dot.x ^ dot.y) >> i & 1) << 1) | (dot.y >> i & 1);
-    return (float(order) + 0.5) / 64.0;
-}
-)";
-
-id<MTLRenderPipelineState> klisha_way(id<MTLDevice> card, NSString *shader) {
-    NSError *wrong;
-    id<MTLLibrary> all = [card newLibraryWithSource:[BAR stringByAppendingString:shader] options:nil error:&wrong];
-    if (!all) { if (card) NSLog(@"dots: %@", wrong); return nil; }
-    MTLRenderPipelineDescriptor *way = [MTLRenderPipelineDescriptor new];
-    way.vertexFunction = [all newFunctionWithName:@"corner"];
-    way.fragmentFunction = [all newFunctionWithName:@"dots"];
-    way.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-    return [card newRenderPipelineStateWithDescriptor:way error:nil];
-}
-
-CAMetalLayer *klisha_layer(id<MTLDevice> card) {
-    CAMetalLayer *layer = [CAMetalLayer layer];
-    layer.device = card;
-    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    layer.colorspace = rgb;
-    CGColorSpaceRelease(rgb);
-    layer.opaque = NO;
-    layer.magnificationFilter = kCAFilterNearest;
-    return layer;
-}
-
-void klisha_present(CAMetalLayer *layer, id<MTLCommandQueue> queue, bool along, void (NS_NOESCAPE ^draw)(id<MTLRenderCommandEncoder> pen)) {
-    @autoreleasepool {
-        layer.presentsWithTransaction = along;
-        id<CAMetalDrawable> to = [layer nextDrawable];
-        if (!to) return;
-        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture = to.texture;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLCommandBuffer> work = [queue commandBuffer];
-        id<MTLRenderCommandEncoder> pen = [work renderCommandEncoderWithDescriptor:pass];
-        draw(pen);
-        [pen endEncoding];
-        if (!along) [work presentDrawable:to];
-        [work commit];
-        if (along) { [work waitUntilScheduled]; [to present]; }
-    }
-}
-
 // A pixel for each dot. The layer makes them larger.
 static NSString *const SHADER = @R"(
 struct Moment { float w, h, time, seen, dawn; };
@@ -86,7 +32,7 @@ fragment half4 dots(float4 at [[position]], constant Moment &m [[buffer(0)]], te
     if (m.seen > 0) {
         // As large as it fits, and black beside it.
         constexpr sampler soft(filter::linear, address::clamp_to_zero);
-        float2 box = float2(m.w, m.h), all = float2(320, 180);
+        float2 box = float2(m.w, m.h), all = float2(still.get_width(), still.get_height());
         float2 in = (p - box / 2) / (min(box.x / all.x, box.y / all.y) * all) + 0.5;
         dense = mix(dense, still.sample(soft, in).r * 0.95 + 0.12 * (dense - 0.3), m.seen);
     }
@@ -120,11 +66,7 @@ static bool still_from(NSData *data, uint8_t *out) {
 }
 
 @implementation KlishaDusk {
-    CAMetalLayer *_dots;
-    id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _way;
     id<MTLTexture> _still;
-    CADisplayLink *_link;
     NSString *_name;      // of the picture that is there or wanted
     int64_t _tab;
     bool _there;          // whether that picture has come
@@ -132,23 +74,11 @@ static bool still_from(NSData *data, uint8_t *out) {
     double _seen, _last;  // how far it is out of the smoke, and when that was
 }
 
-// Clicks go through to the Blood view underneath.
-- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
-
 - (instancetype)initWithFrame:(NSRect)frame {
-    self = [super initWithFrame:frame];
-    self.wantsLayer = YES;
-    self.layer.cornerRadius = 8;
+    self = [super initWithFrame:frame shader:SHADER];
     self.layer.masksToBounds = YES;
-    self.hidden = YES;
-    id<MTLDevice> card = MTLCreateSystemDefaultDevice();
-    _way = klisha_way(card, SHADER);
-    if (!_way) return self;
-    _queue = [card newCommandQueue];
     MTLTextureDescriptor *size = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:WIDE height:HIGH mipmapped:NO];
-    _still = [card newTextureWithDescriptor:size];
-    _dots = klisha_layer(card);
-    [self.layer addSublayer:_dots];
+    _still = [_way.device newTextureWithDescriptor:size];
     return self;
 }
 
@@ -161,7 +91,7 @@ static bool still_from(NSData *data, uint8_t *out) {
         _there = false;
     }
     uint8_t all[WIDE * HIGH];
-    if (data.length && still_from(data, all)) {
+    if (still_from(data, all)) {
         [_still replaceRegion:MTLRegionMake2D(0, 0, WIDE, HIGH) mipmapLevel:0 withBytes:all bytesPerRow:WIDE];
         _there = true;
         if (!other) _seen = 0;
@@ -174,47 +104,31 @@ static bool still_from(NSData *data, uint8_t *out) {
 - (void)show:(bool)on {
     if (self.hidden == !on) return;
     self.hidden = !on;
-    if (on && !_link && _way) {
-        _link = [self displayLinkWithTarget:self selector:@selector(tick:)];
-        [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    }
-    _link.paused = !on;
+    [self run:on];
     _last = 0;
     [self draw:true];
 }
 
-- (void)tick:(CADisplayLink *)link {
-    (void)link;
-    if (self.window.occlusionState & NSWindowOcclusionStateVisible) [self draw:false];
-}
-
 - (void)draw:(bool)along {
     if (self.hidden || !_way) return;
-    @autoreleasepool {
-        double now = CACurrentMediaTime(), passed = _last ? now - _last : 0;
-        _last = now;
-        _seen = MIN(1, MAX(0, _seen + (_there ? passed / 0.9 : -passed / 0.3)));
-        double dawn = _since ? MIN(1, (now - _since) / DAWN) : 0;
-        // Smoke is slow, and needs no more pictures than this.
-        bool quick = (_seen > 0 && _seen < 1) || dawn > 0;
-        CAFrameRateRange rate = quick ? CAFrameRateRangeMake(30, 60, 60) : CAFrameRateRangeMake(15, 24, 20);
-        if (_link && _link.preferredFrameRateRange.preferred != rate.preferred) _link.preferredFrameRateRange = rate;
-        NSSize s = self.bounds.size, count = NSMakeSize(ceil(s.width / GRAIN), ceil(s.height / GRAIN));
-        if (count.width < 1 || count.height < 1) return;
-        if (!CGSizeEqualToSize(_dots.drawableSize, count) || _dots.frame.origin.y != s.height - count.height * GRAIN) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            _dots.drawableSize = count;
-            _dots.frame = CGRectMake(0, s.height - count.height * GRAIN, count.width * GRAIN, count.height * GRAIN);
-            [CATransaction commit];
-        }
-        Moment m = { s.width, s.height, fmod(now, 3600), _seen * _seen * (3 - 2 * _seen), dawn };
-        klisha_present(_dots, _queue, along, ^(id<MTLRenderCommandEncoder> pen) {
-            [pen setRenderPipelineState:self->_way];
-            [pen setFragmentBytes:&m length:sizeof m atIndex:0];
-            [pen setFragmentTexture:self->_still atIndex:0];
-            [pen drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        });
+    double now = CACurrentMediaTime(), passed = _last ? now - _last : 0;
+    _last = now;
+    _seen = MIN(1, MAX(0, _seen + (_there ? passed / 0.9 : -passed / 0.3)));
+    double dawn = _since ? MIN(1, (now - _since) / DAWN) : 0;
+    // Smoke is slow, and needs no more pictures than this.
+    bool quick = (_seen > 0 && _seen < 1) || dawn > 0;
+    CAFrameRateRange rate = quick ? CAFrameRateRangeMake(30, 60, 60) : CAFrameRateRangeMake(15, 24, 20);
+    if (_link && _link.preferredFrameRateRange.preferred != rate.preferred) _link.preferredFrameRateRange = rate;
+    NSSize s = self.bounds.size, count = NSMakeSize(ceil(s.width / GRAIN), ceil(s.height / GRAIN));
+    if (count.width < 1 || count.height < 1) return;
+    if (!CGSizeEqualToSize(_dots.drawableSize, count) || _dots.frame.origin.y != s.height - count.height * GRAIN) {
+        [self resize:count to:CGRectMake(0, s.height - count.height * GRAIN, count.width * GRAIN, count.height * GRAIN)];
     }
+    Moment m = { s.width, s.height, fmod(now, 3600), _seen * _seen * (3 - 2 * _seen), dawn };
+    [self present:along with:^(id<MTLRenderCommandEncoder> pen) {
+        [pen setFragmentBytes:&m length:sizeof m atIndex:0];
+        [pen setFragmentTexture:self->_still atIndex:0];
+        [pen drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }];
 }
 @end
