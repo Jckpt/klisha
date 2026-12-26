@@ -321,8 +321,10 @@ pub fn step(mut s: State, move e: Event) -> Vec<Act> {
             let after = s.head
             for k in s.source.skips { if k.jump && before <= k.start && after >= k.start && after < k.end { after = k.end } }
             if after > s.head && s.playing { go(mut s, mut acts, if before < last { std.num.min(after, s.end) } else { after }) }
-            // Playing into the end of the cut stops there. Playing from there goes on.
-            if s.playing && before < last && s.head >= last && s.head < s.end + 1.0 {
+            // Playing into the end of the cut stops there, also when that was passed over. Playing from there goes on.
+            let over = false
+            for k in s.source.skips { if k.jump && before <= k.start && s.end > k.start && s.end <= k.end && s.head >= k.end { over = true } }
+            if s.playing && before < last && s.head >= last && (over || s.head < s.end + 1.0) {
                 pause(mut s, mut acts)
                 go(mut s, mut acts, s.end)
             }

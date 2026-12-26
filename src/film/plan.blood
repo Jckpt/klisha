@@ -165,9 +165,7 @@ pub fn make_plan(src: Source, mb: f64, seconds: f64) -> Option<Plan> {
     // With room for all of the film there is nothing to gain from a bigger file, nor from encoding it anew.
     // Other codecs than H.264 are encoded still: a file made to fit is one to send, and must play anywhere.
     if src.kbps > 0.0 && quality_plan(src, 0.0, 0.0, 1.0, seconds) is .Some(whole) && mb >= whole.megabytes() {
-        whole.limit = mb * 1_000_000.0
-        whole.copy = src.codec is .Some(.Avc)
-        return .Some(whole)
+        return .Some(Plan { limit: mb * 1_000_000.0, copy: src.codec is .Some(.Avc), ..whole })
     }
     let fps = src.made_fps()
     let total = mb * 8000.0 * FILLED / seconds - index_kbps(fps)

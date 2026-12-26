@@ -488,6 +488,10 @@ priv fn draw_scrub(mut v: ui.View<Msg>, a: App, w: f32) {
             let x = (from / film).to_f32() * w + if i > 0 { 1.0 } else { 0.0 }
             let end = (to / film).to_f32() * w - if i + 1 < parts { 1.0 } else { 0.0 }
             bar(mut v, x, top, end - x, high, 0x5c5c5c, round)
+            for (first, last) in a.loaded {
+                let (b, e) = (std.num.max((first / film).to_f32() * w, x), std.num.min((last / film).to_f32() * w, end))
+                bar(mut v, b, top, e - b, high, 0x9a9a9a, round)
+            }
             bar(mut v, x, top, std.num.min(done, end) - x, high, INK, round)
             ads(mut v, s, 0.0, film, (x / w).to_f64() * film, (end / w).to_f64() * film, top, w, high, 1.0)
         }

@@ -409,18 +409,16 @@ static void set_up(NSWindow *w) {
     // The tabs lie on the Mac's bar, which has the colour of the window.
     w.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
     w.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
-    // On the full screen it would lie over them. While the Mac takes the window there or back, what Blood drew last is of the
-    // other size, so that goes unseen.
-    static const struct { NSString *__unsafe_unretained name; bool bar, seen; } turns[] = {
-        {@"NSWindowWillEnterFullScreenNotification", false, false}, {@"NSWindowDidEnterFullScreenNotification", false, true},
-        {@"NSWindowWillExitFullScreenNotification", false, false}, {@"NSWindowDidExitFullScreenNotification", true, true},
-        {@"BloodUiWindowDidFailToEnterFullScreenNotification", true, true}, {@"BloodUiWindowDidFailToExitFullScreenNotification", false, true},
+    // While the Mac takes the window to the full screen or back, what Blood drew last is of the other size, so that goes unseen.
+    static const struct { NSString *__unsafe_unretained name; bool seen; } turns[] = {
+        {@"NSWindowWillEnterFullScreenNotification", false}, {@"NSWindowDidEnterFullScreenNotification", true},
+        {@"NSWindowWillExitFullScreenNotification", false}, {@"NSWindowDidExitFullScreenNotification", true},
+        {@"BloodUiWindowDidFailToEnterFullScreenNotification", true}, {@"BloodUiWindowDidFailToExitFullScreenNotification", true},
     };
     for (size_t i = 0; i < sizeof turns / sizeof *turns; i++) {
-        bool bar = turns[i].bar, seen = turns[i].seen;
+        bool seen = turns[i].seen;
         [NSNotificationCenter.defaultCenter addObserverForName:turns[i].name object:w queue:nil usingBlock:^(NSNotification *n) {
             (void)n;
-            w.toolbar.visible = bar;
             at_once(^{ over_all(w.contentView).layer.opacity = seen; });
         }];
     }
@@ -444,7 +442,7 @@ static void layout(void) {
     if (!NSEqualRects(g_edges.frame, root.bounds)) g_edges.frame = root.bounds;
     double h = MAX(1, s.height - ABOVE - BESIDE);
     put(g_view, g_film.big, g_filled ? root.bounds : NSMakeRect(BESIDE, BESIDE, MAX(1, s.width - 2 * BESIDE), h));
-    [g_film fit:[root convertSizeToBacking:g_view.frame.size]];
+    [g_film fit:[root convertSizeToBacking:g_view.frame.size] on:g_view.window.screen];
     g_view.layer.cornerRadius = g_filled ? 0 : 8;
     if (!NSEqualRects(g_dusk.frame, g_view.frame)) g_dusk.frame = g_view.frame;
     g_dusk.layer.cornerRadius = g_view.layer.cornerRadius;
@@ -543,10 +541,12 @@ void klisha_forget(int64_t tab) {
     }
 }
 
-int32_t klisha_open(const uint8_t *v, uint64_t vn, const uint8_t *a, uint64_t an, const uint8_t *h, uint64_t hn, double ready_at) {
+int32_t klisha_open(const uint8_t *v, uint64_t vn, const uint8_t *a, uint64_t an, const uint8_t *h, uint64_t hn, double ready_at, double length, const double *cuts, uint64_t cn) {
     @autoreleasepool {
         attach();
-        NSString *video = text(v, vn), *audio = text(a, an), *source = [NSString stringWithFormat:@"%@ %@", video, audio];
+        NSString *video = text(v, vn), *audio = text(a, an);
+        NSMutableString *source = [NSMutableString stringWithFormat:@"%@ %@", video, audio];
+        for (uint64_t i = 0; i < cn; i++) [source appendFormat:@" %f", cuts[i]];
         if ([source isEqual:g_film.source] && g_film.state != BROKEN) return 0;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -555,7 +555,7 @@ int32_t klisha_open(const uint8_t *v, uint64_t vn, const uint8_t *a, uint64_t an
         if (!g_last) g_dawn = 0;
         [g_film close];
         NSArray *headers = [[text(h, hn) componentsSeparatedByString:@"\r\n"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
-        g_film = [[KlishaFilm alloc] initWithVideo:video audio:audio headers:headers source:source readyAt:ready_at];
+        g_film = [[KlishaFilm alloc] initWithVideo:video audio:audio headers:headers source:source readyAt:ready_at length:length cuts:cuts count:(int)(cn / 2)];
         put_in(g_film);
         unveil(0);
         layout();
@@ -580,6 +580,9 @@ void klisha_play(int32_t on) {
 void klisha_seek(double at) {
     @autoreleasepool { [g_film seek:at]; }
 }
+
+// The parts of the film that are there, two numbers for each. Returns how many.
+int32_t klisha_loaded(double *out, uint64_t room) { return [g_film parts:(double (*)[2])out room:(int)(room / 2)]; }
 
 void klisha_loud(double volume) {
     if (g_volume == volume) return;

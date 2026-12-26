@@ -131,6 +131,8 @@ pub struct App {
     pub film: Film = Film.Nothing
     /// Whether the player has no picture to show yet.
     pub waiting: bool = false
+    /// The parts of the film that are there, from one second to another.
+    pub loaded: Vec<(f64, f64)> = []
     /// Whether the film was just opened and does not show whole yet, so that the dots are seen in its place.
     pub dim: bool = false
     /// Whether a film or a link is dragged over the window.
@@ -316,7 +318,7 @@ pub fn update(mut a: App, move msg: Msg) {
             if a.settings.get(pref) == to { return }
             a.settings.put(pref, to)
             a.changed = true
-            if a.now.open && pref != .Words { if pref is .Trim | .Of(_) { a.mark() } else { a.act(.Defaults { lines: a.settings.lines, fps: a.settings.fps }) } }
+            if a.now.open && pref != .Words { if pref is .Trim | .Of(_) { a.mark(); if pref is .Of(_) { a.other = true } } else { a.act(.Defaults { lines: a.settings.lines, fps: a.settings.fps }) } }
         }
         .Watch(look) => {
             a.other = a.now.media.look(a.settings) != .Some(look)

@@ -25,6 +25,8 @@ pub service Player {
     fn hush(on: bool)
     fn play(on: bool)
     fn seek(at: f64)
+    /// The parts of a film from the web that are there, from one second to another.
+    fn loaded() -> Vec<(f64, f64)>
 }
 
 /// What the Mac does with files, the clipboard, the web and the pointer, and with the window.
@@ -103,7 +105,11 @@ priv fn spot(at: [f64]) -> Spot { Spot { x: at[0].to_f32(), y: at[1].to_f32(), w
 pub layer Player.Live: Player needs { Mac } {
     fn tab(id: u64) { Mac.tab(id.to_i64()) }
     fn forget(id: u64) { Mac.forget(id.to_i64()) }
-    fn open(film: Preview) -> bool { Mac.open(film.video, film.audio, film.headers, film.ready_at) == 1 }
+    fn open(film: Preview) -> bool {
+        let cuts: Vec<f64> = []
+        for (from, to) in film.cuts { cuts.push(from); cuts.push(to) }
+        Mac.open(film.video, film.audio, film.headers, film.ready_at, film.length, cuts) == 1
+    }
     fn why() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
         let n = Mac.why(mut room)
@@ -140,6 +146,13 @@ pub layer Player.Live: Player needs { Mac } {
     fn hush(on: bool) { Mac.hush(if on { 1 } else { 0 }) }
     fn play(on: bool) { Mac.play(if on { 1 } else { 0 }) }
     fn seek(at: f64) { Mac.seek(at) }
+    fn loaded() -> Vec<(f64, f64)> {
+        let room: Vec<f64> = Vec.filled(32, 0.0)
+        let n = Mac.loaded(mut room).to_u64()
+        let all: Vec<(f64, f64)> = []
+        for i in 0..n { all.push((room[2 * i], room[2 * i + 1])) }
+        all
+    }
 }
 
 pub layer Desk.Live: Desk needs { Mac } {
@@ -193,7 +206,7 @@ pub layer Desk.Live: Desk needs { Mac } {
 
 pub extern service Mac {
     @target(os = "macos")
-    fn open(video: [u8], audio: [u8], headers: [u8], ready_at: f64) -> i32 = "klisha_open"
+    fn open(video: [u8], audio: [u8], headers: [u8], ready_at: f64, length: f64, cuts: [f64]) -> i32 = "klisha_open"
     @target(os = "macos")
     fn tab(id: i64) = "klisha_tab"
     @target(os = "macos")
@@ -261,6 +274,8 @@ pub extern service Mac {
     fn speed(speed: f64) = "klisha_speed"
     @target(os = "macos")
     fn seek(at: f64) = "klisha_seek"
+    @target(os = "macos")
+    fn loaded(mut out: [f64]) -> i32 = "klisha_loaded"
     /// Copies the path of the chosen file into `out` and returns its length, or 0.
     @target(os = "macos")
     fn choose(mut out: [u8]) -> i64 = "klisha_choose"

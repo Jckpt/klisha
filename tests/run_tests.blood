@@ -70,6 +70,7 @@ priv layer Staged: Jobs, Player, Desk, Director {
     fn hush(_on: bool) {}
     fn play(_on: bool) {}
     fn seek(_at: f64) {}
+    fn loaded() -> Vec<(f64, f64)> { [] }
     fn save(_file: str, words: str, name: str) -> str fails { Fault } {
         if std.sync.Shared.with_mutex(s, { mut s => s.refused }) { fail .Unsaved }
         std.sync.Shared.with_mutex(s, { mut s => s.words = words.clone() })

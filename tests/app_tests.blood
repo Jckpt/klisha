@@ -267,6 +267,8 @@ test "what SponsorBlock marks is passed over while playing, and cut out of an ex
     wanted.put(.Of(.Break), SHOW)
     let list = m.skips(wanted)
     assert list == [Skip { start: 60.0, end: 70.0, ad: .Break }, Skip { start: 20.0, end: 40.0, ad: .Sponsor, jump: true }, Skip { start: 40.0, end: 50.0, ad: .Own, jump: true }]
+    let p = m.preview(wanted) ?? Preview {}
+    assert p.cuts == [(20.0, 50.0)] && p.length == 100.0
     let s = opened(100.0, m.source)
     let _ = step(mut s, .Skips { list: list.clone(), trim: false })
     let _ = step(mut s, .Tick { at: 19.9, playing: true })
@@ -278,6 +280,10 @@ test "what SponsorBlock marks is passed over while playing, and cut out of an ex
     s.end = 30.0
     s.head = 19.9
     assert step(mut s, .Tick { at: 20.1, playing: true }) == [.Seek(30.0), .Pause, .Seek(30.0)]
+    // So it does when the player has passed over it by itself.
+    s.playing = true
+    s.head = 19.9
+    assert step(mut s, .Tick { at: 50.1, playing: true }) == [.Pause, .Seek(30.0)]
 
     s.start = 10.0
     s.end = 60.0

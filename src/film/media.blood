@@ -105,6 +105,9 @@ pub struct Preview {
     pub headers: str = ""
     /// Unix time from which the site gives it out, or 0. Before that it answers with error 403.
     pub ready_at: f64 = 0.0
+    /// How long the film is, and the parts of it that playing passes over, in order and apart.
+    pub length: f64 = 0.0
+    pub cuts: Vec<(f64, f64)> = []
 }
 
 /// What yt-dlp is asked to look for in SponsorBlock.
@@ -137,6 +140,19 @@ pub fn Media.skips(m: Media, wanted: Settings) -> Vec<Skip> {
         if wanted.ads.get(k.ad) != JUMP || k.end - start < 0.1 { continue }
         out.push(Skip { start, jump: true, ..k })
         done = k.end
+    }
+    out
+}
+
+/// The parts that playing passes over. Those that touch are one.
+priv fn Media.cuts(m: Media, wanted: Settings) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if m.duration <= 0.0 { return out }
+    for k in m.skips(wanted) {
+        if !k.jump { continue }
+        let from = k.start
+        if out.len() > 0 && from - out[out.len() - 1].1 < 0.1 { from = out[out.len() - 1].0; let _ = out.pop() ?? (0.0, 0.0) }
+        out.push((from, k.end))
     }
     out
 }
@@ -524,7 +540,7 @@ pub fn Media.preview(m: Media, wanted: Settings) -> Option<Preview> {
     let .Some(look) = m.look(wanted) else { return .None }
     let s = m.streams[look.stream].clone()
     let sound: Option<u64> = if m.speaks(s) { Option.None } else if s.hls { m.best_sound(true) } else { m.sound() }
-    .Some(Preview { video: s.url, audio: if sound is .Some(j) { m.streams[j].url.clone() } else { "" }, headers: s.headers, ready_at: m.out_at(look.stream, sound) })
+    .Some(Preview { video: s.url, audio: if sound is .Some(j) { m.streams[j].url.clone() } else { "" }, headers: s.headers, ready_at: m.out_at(look.stream, sound), length: m.duration, cuts: m.cuts(wanted) })
 }
 
 /// What a version of the film is taken from.

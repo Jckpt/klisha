@@ -386,6 +386,7 @@ priv fn watch(mut a: App, hand: Spot) needs { Player, std.sys.Clock } {
         let c = a.bubble(wide, x, .Some(tile.clone()))
         Player.peek((c.left + BUBBLE).to_f64(), c.foot.to_f64(), .Some(tile))
     } else { Player.peek(0.0, 0.0, .None) }
+    a.loaded = Player.loaded()
     let seen = Player.seen()
     a.film = seen.film
     a.waiting = seen.waiting
