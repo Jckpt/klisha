@@ -13,7 +13,7 @@ jobs:
   build:
     runs-on: macos-26
     env:
-      BLOOD: 0.0.23
+      BLOOD: 0.0.25
     steps:
       - uses: actions/checkout@v7
 

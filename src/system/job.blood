@@ -6,6 +6,8 @@ namespace klisha
 pub service Jobs {
     /// Starts `args` for `tool`, with what it writes in `dir`.
     fn start(dir: str, tool: str, args: Vec<str>) -> Job fails { Fault }
+    /// Has a yt-dlp with `args` begin already and wait in `dir` for a link. Only on Windows, where it begins slowly.
+    fn warm(dir: str, args: Vec<str>)
     /// How far the program is. A program that ended badly fails with the reason.
     fn look(job: Job) -> Status fails { Fault }
     /// What the program printed.
@@ -27,15 +29,18 @@ pub struct Job {
     pub pid: u64
 }
 
+/// yt-dlp runs in its folder, for it tries some films by writing a little of them where it is, and the Finder opens an app in `/`.
 priv const LAUNCH: str = "d=$$1; shift; mkdir -p \"$$d\" || exit 1; rm -f \"$$d/code\" \"$$d/progress\"
+[ \"$$1\" != yt-dlp ] || cd \"$$d\" || exit 1
 ( \"$$@\" >\"$$d/out\" 2>\"$$d/err\" </dev/null; echo $$? >\"$$d/code.new\"; mv \"$$d/code.new\" \"$$d/code\" ) >/dev/null 2>&1 &
 echo $$!"
 
-/// An app opened from the Finder gets a bare PATH; yt-dlp also looks there for a JavaScript runtime.
+/// Where the programs are. An app opened from the Finder gets a bare PATH; yt-dlp also looks there for a JavaScript runtime.
 /// Homebrew's mpv, which plays the films, comes with yt-dlp and ffmpeg. Those are used even when there are others, for they are
 /// what an update renews.
 priv fn tool_path() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? ""
+    if !std.os.macos() { return "PATH=${home}/.local/bin:${home}/.deno/bin:${std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"}" }
     "PATH=/opt/homebrew/opt/yt-dlp/bin:/opt/homebrew/opt/ffmpeg/bin:/opt/homebrew/bin:/usr/local/bin:${home}/.local/bin:${home}/.deno/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 }
 
@@ -46,13 +51,54 @@ priv fn shell(script: str, rest: Vec<str>) -> std.sys.Command needs { std.sys.En
     cmd
 }
 
-pub layer Jobs.Live: Jobs needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// The option of ffmpeg 8 to ask for a film in pieces. The older ones that many Linuxes have refuse to start with it. They get
+/// clips whole, which YouTube may be slow to give out.
+priv const PIECES: str = "-request_size"
+
+priv fn knows_pieces() -> bool needs { std.sys.Env, std.sys.Process } {
+    if std.os.macos() { return true }
+    let out = std.sys.Process.run_status(shell("ffmpeg -hide_banner -h protocol=http 2>/dev/null", [])) catch { std.sys.IoError { .. } => return true }
+    out.stdout.len() == 0 || out.stdout.contains(PIECES)
+}
+
+/// The arguments without that option and its value.
+pub fn without_pieces(args: Vec<str>) -> Vec<str> {
+    let left: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == PIECES { i += 2; continue }
+        left.push(args[i].clone())
+        i += 1
+    }
+    left
+}
+
+/// Has `win/jobs.c` start it, for Windows has no shell to do all that.
+priv fn start_there(dir: str, tool: str, args: Vec<str>) -> Job needs { Native } fails { Fault } {
+    let (at, first): (f64, u64) = if args.len() > 2 && args[0] == WAITS { (std.num.parse_f64(args[1]) ?? 0.0, 2) } else { (0.0, 0) }
+    let all: Vec<u8> = []
+    for i in first..args.len() { all.append_cloned(std.bytes.of_str(args[i])); all.push(0) }
+    let id = if std.os.target() is .Windows { Native.start(dir, all, at) } else { 0 }
+    if id <= 0 { fail .NotStarted(tool.clone()) }
+    Job { dir: dir.clone(), tool: tool.clone(), pid: id.to_u64() }
+}
+
+pub layer Jobs.Live: Jobs needs { Native, std.sys.Env, std.sys.Fs, std.sys.Process } {
     fn start(dir: str, tool: str, args: Vec<str>) -> Job fails { Fault } {
+        if std.os.windows() { return start_there(dir, tool, args)? }
         let rest: Vec<str> = [dir.clone()]
-        rest.append_cloned(args)
+        rest.append_cloned(if args.contains(PIECES) && !knows_pieces() { without_pieces(args) } else { args.clone() })
         let out = std.sys.Process.run_status(shell(LAUNCH, rest)) catch { std.sys.IoError { .. } => fail .NotStarted(tool.clone()) }
         let pid = std.num.parse_u64(out.stdout.trim()) catch { std.Malformed { .. } => fail .NotStarted(tool.clone()), std.Overflow { .. } => fail .NotStarted(tool.clone()) }
         Job { dir: dir.clone(), tool: tool.clone(), pid }
+    }
+
+    fn warm(dir: str, args: Vec<str>) {
+        if std.os.target() is .Windows {
+            let all: Vec<u8> = []
+            for a in args { all.append_cloned(std.bytes.of_str(a)); all.push(0) }
+            Native.warm(dir, all)
+        }
     }
 
     fn look(job: Job) -> Status fails { Fault } {
@@ -71,6 +117,7 @@ pub layer Jobs.Live: Jobs needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     }
 
     fn kill(job: Job) {
+        if std.os.target() is .Windows { Native.stop(job.pid.to_i64()); return }
         let _ = try std.sys.Process.run_status(shell("c=$$(pgrep -P \"$$1\"); kill \"$$1\" $$c 2>/dev/null", ["${job.pid}"]))
     }
 }
@@ -80,8 +127,16 @@ priv fn Job.read(job: Job, name: str) -> str needs { std.sys.Fs } {
     std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(job.dir, name)) catch { std.sys.IoError { .. } => return "" })
 }
 
+/// What the arguments of a program that waits begin with on Windows, before the time.
+priv const WAITS: str = "@wait"
+
 /// Runs `command` once the clock has reached `at`, in Unix seconds.
 pub fn wait_args(at: f64, command: Vec<str>) -> Vec<str> {
+    if std.os.windows() {
+        let all: Vec<str> = [WAITS.clone(), "${at}"]
+        all.append_cloned(command)
+        return all
+    }
     let all: Vec<str> = ["/bin/sh", "-c", "while [ \"$$(date +%s)\" -lt \"$$1\" ]; do sleep 0.5; done; shift; exec \"$$@\"", "sh", "${at.to_u64()}"]
     all.append_cloned(command)
     all

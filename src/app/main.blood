@@ -191,6 +191,9 @@ pub struct App {
     pub anew: bool = false
     /// Whether the export popup has been drawn, so that the small film can go into it.
     pub drawn: bool = false
+    pub sights: Sights = Sights {}
+    /// How wide the window is, in points.
+    pub wide: f32 = 818.0
 }
 
 priv const NOT_LINK: str = "This is not a whole link. It should start with https://"
@@ -198,6 +201,23 @@ priv const NOT_LINK: str = "This is not a whole link. It should start with https
 pub fn is_link(text: str) -> bool {
     let t = text.trim()
     (t.starts_with("https://") || t.starts_with("http://")) && t.len() > 11 && !t.contains(" ") && !t.contains("\n")
+}
+
+/// The link in `klisha://open?url=`, which a browser opens. Any page can do that, so only what is on the web is taken from there.
+pub fn link_in(text: str) -> Option<str> {
+    let asked = text.trim()
+    let coded = std.text.strip_prefix(asked, "klisha://open?url=") catch { NotFound { .. } => std.text.strip_prefix(asked, "klisha://open/?url=") catch { NotFound { .. } => return .None } }
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < coded.len() && coded.byte(i) != '&' {
+        if coded.byte(i) == '%' {
+            if i + 3 > coded.len() { return .None }
+            for b in std.text.from_hex(coded[i + 1..i + 3]) catch { std.Malformed { .. } => return .None } { bytes.push(b) }
+            i += 3
+        } else { bytes.push(coded.byte(i)); i += 1 }
+    }
+    let link = std.text.from_utf8_lossy(bytes)
+    if is_link(link) { .Some(link) } else { .None }
 }
 
 /// Whether the bar to trim on shows.
@@ -267,7 +287,7 @@ priv fn App.export(mut a: App) {
 }
 
 /// Whether it names a file on the disk.
-pub fn is_file(text: str) -> bool { text.starts_with("/") }
+pub fn is_file(text: str) -> bool { text.starts_with("/") || (std.os.windows() && (text.starts_with("\\\\") || (text.len() > 2 && text.byte(1) == ':' && (text.byte(2) == '\\' || text.byte(2) == '/')))) }
 
 /// Reads what the tab is for, or says why it cannot be read.
 pub fn App.begin(mut a: App) {
@@ -388,34 +408,115 @@ pub fn update(mut a: App, move msg: Msg) {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// How long it is from one turn to the next, in milliseconds. Where the window draws the film itself, which is on Linux, each picture needs a turn.
+priv fn App.beats(a: App) -> i64 {
+    if smokes() { return if a.now.state.playing { 33 } else { 50 } }
+    if a.now.state.playing || a.now.state.grip is .Some(_) || a.held { 8 } else { 33 }
+}
+
+/// How often the window is drawn even when nothing seems to have changed, in milliseconds. On the Mac that is every turn, and also
+/// while the timeline is held, which moves under a pointer that does not.
+priv fn App.redraws(a: App) -> i64 { if std.os.macos() || a.now.state.grip is .Some(_) { a.beats() } else { 500 } }
+
+/// Where the clips are while they are worked on, and where the settings are kept.
+priv fn folders() -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let w = Work { cache: std.path.join(home, "Library/Caches/com.jckpt.klisha/work"), settings: std.path.join(home, "Library/Application Support/com.jckpt.klisha/settings.json") }
+    if std.os.macos() { return (std.path.join(home, "Library/Caches/com.jckpt.klisha/work"), std.path.join(home, "Library/Application Support/com.jckpt.klisha")) }
+    let (cache, config, name) = if std.os.windows() { ("LOCALAPPDATA", "APPDATA", "Klisha") } else { ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "klisha") }
+    let all = std.path.join(std.path.join(std.sys.Env.var(cache) ?? std.path.join(home, ".cache"), name), "work")
+    let kept = std.path.join(std.sys.Env.var(config) ?? std.path.join(home, ".config"), name)
+    // The Mac has the app open only once. Elsewhere each one has a folder of its own, and throws away those of the ones that ended.
+    for e in std.sys.Fs.list(all) catch { std.sys.IoError { .. } => [] } {
+        let pid = std.num.parse_u64(e.name) ?? 0
+        try { if pid > 0 { std.sys.Process.kill(pid, 0)? } } catch { std.os.Errno { .. } => { let _ = try std.sys.Fs.remove_tree(std.path.join(all, e.name)) } }
+    }
+    (std.path.join(all, "${std.sys.Process.pid()}"), kept)
+}
+
+/// Tells the system's side which window there is and how large.
+priv fn tell_window(a: App, r: ui.app.Runner<Win, Msg>) needs { Native, ui.WindowHost } {
+    if std.os.target() is .MacOs { return }
+    if r.window(.Edit) is .Some(i) { Native.window(r.window_handle(.Edit), i.w.to_f64(), i.h.to_f64(), i.scale.to_f64())
+        if std.os.target() is .Windows {
+            // The tabs with the plus after them, and the buttons at the end, or all of it while something lies over the window.
+            let row = a.tab_row(i.w)
+            let (from, all) = ((i.w - a.ends() - buttons()).to_f64(), a.now.state.exporting || a.page is .Some(_) || a.filled)
+            Native.bar([0.0, 0.0, if all { i.w.to_f64() } else { (row.left(row.first + row.shown) + TAB_H).to_f64() }, TOP.to_f64(), from, 0.0, a.ends().to_f64(), TOP.to_f64()])
+        }
+    }
+}
+
+/// Gives the window the pictures that are new. `room` is where they pass through.
+priv fn show_sights(mut a: App, mut r: ui.app.Runner<Win, Msg>, mut room: Vec<u8>) needs { Native, ui.WindowHost } {
+    if std.os.target() is .MacOs { return }
+    for n in 0..3 {
+        // The others lie under the window there.
+        if std.os.windows() && n != 1 { continue }
+        let old = match n { 0 => a.sights.film, 1 => a.sights.tile, _ => a.sights.dusk }
+        let size: [f64; 2] = [0.0, 0.0]
+        let news = Native.sight(n.to_i32(), mut size)
+        if news == 0 { continue }
+        let new: Option<Sight> = .None
+        if news > 0 {
+            let (w, h) = (size[0].to_u64(), size[1].to_u64())
+            if room.len() != w * h * 4 { room = Vec.filled(w * h * 4, 0) }
+            if Native.pixels(n.to_i32(), mut room) != 1 { continue }
+            r.with_window(.Edit) { mut window =>
+                let image = window.replace_image(if old is .Some(s) { s.image } else { ui.ImageId.none() }, room, w, h)
+                if !image.is_none() { new = .Some(Sight { image, w: w.to_f32(), h: h.to_f32() }) }
+            }
+        } else if old is .Some(s) { r.with_window(.Edit) { mut window => window.release_image(s.image) } }
+        match n { 0 => { a.sights.film = new }, 1 => { a.sights.tile = new }, _ => { a.sights.dusk = new } }
+        r.invalidate(.Edit)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let (cache, kept) = folders()
+    let w = Work { cache, settings: std.path.join(kept, "settings.json") }
     let _ = try std.sys.Fs.remove_tree(w.cache)
     let _ = try std.sys.Fs.make_dir_all(w.cache)
     let app = App { settings: Settings.load(w.settings) }
     // `open Klisha.app --args LINK` opens the film at once, or several, each in its tab.
     let nth: u64 = 0
+    let asked = ""
     while std.sys.Env.arg(nth) is .Some(link) {
-        if is_link(link) || is_file(link) { app.wants.push(link) }
+        if link_in(link) is .Some(l) { asked = l.clone(); app.wants.push(l) } else if is_link(link) || is_file(link) { app.wants.push(link) }
         nth += 1
     }
     let next = std.sys.command("/usr/bin/open")
-    provide { ui.WindowHost, Mac, Jobs.Live, Player.Live, Desk.Live } {
+    provide { ui.WindowHost, Native, Jobs.Live, Player.Live, Desk.Live } {
+        // The app that is open already takes what a browser asks for.
+        if asked.len() > 0 && Native.pass(std.bytes.of_str(asked)) == 1 { return 0 }
         app.renewal.home = Desk.home()
         defer close_all(mut app, mut w)
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         let opened = false
+        let looked = ""
+        let room: Vec<u8> = []
         while r.next(mut app, { a, mut sh =>
             let name = if a.now.open { a.now.state.name } else { "Klisha" }
-            sh.window_with(.Edit, name, ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(818.0, 499.0), min: .Some(ui.app.Size.new(640.0, 400.0)), toolbar: .Unified {}, tabbed: true } })
+            sh.window_with(.Edit, name, ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(818.0, 459.0 + TOP), min: .Some(ui.app.Size.new(640.0, 400.0)), toolbar: .Unified {}, tabbed: true } })
             sh.on_close(.Quit)
-            sh.every("tick", std.time.millis(if a.now.state.playing { 33 } else { 50 }), .Tick)
+            sh.every("tick", std.time.millis(a.redraws()), .Tick)
         }, { win, a, mut v => match win { .Edit => draw(a, mut v) } }, { mut a, move msg, mut _cmds => update(mut a, move msg) }) {
             if !r.is_open(.Edit) { return if opened { 0 } else { 2 } }
+            if std.os.windows() && !opened { r.with_window(.Edit) { mut window =>
+                let _ = window.font(TIMES, "Segoe UI", ui.FACE_REGULAR)
+                let _ = window.font(TIMES_OVER, "Segoe UI", ui.FACE_SEMIBOLD)
+            } }
             opened = true
+            tell_window(app, r)
             turn(mut app, mut w)
+            if std.os.windows() { w.warm() }
+            show_sights(mut app, mut r, mut room)
+            if !std.os.macos() {
+                r.set_idle_wait_ms(app.beats().to_u64())
+                if r.window(.Edit) is .Some(i) { app.wide = i.w }
+                let looks = app.looks()
+                if looks != looked { looked = looks; r.invalidate(.Edit) }
+            }
             if app.done {
                 if app.anew { next.args = ["-n", app.renewal.home.clone(), "--args"]; next.args.append_cloned(app.films()) }
                 break

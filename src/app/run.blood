@@ -17,6 +17,8 @@ pub struct Work {
     /// What the clip on the disk was asked for as, and the finished file.
     pub taken: str = ""
     pub made: str = ""
+    /// The way it is encoded, see `way_from`.
+    pub way: u64 = 0
     /// Whether this step was already tried again.
     pub again: bool = false
     /// Whether the site wants to know who asks, so that yt-dlp may use the cookies its own settings name.
@@ -159,12 +161,21 @@ priv fn Work.begin(mut w: Work, kind: Job.Kind, tool: str, args: Vec<str>, delay
     w.job = .Some(Jobs.start(w.at("job"), tool, args)?)
 }
 
+/// What yt-dlp is told before the link.
+priv fn look_args(known: bool) -> Vec<str> {
+    let args: Vec<str> = ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--sponsorblock-mark", ad_names(), "-j"]
+    if !known { args.push("--no-cookies-from-browser") }
+    args
+}
+
+/// Has a yt-dlp ready for the next link, but not while another program needs the computer.
+pub fn Work.warm(w: Work) needs { Jobs } { if w.job is .None { Jobs.warm(std.path.join(w.cache, "spare"), look_args(false)) } }
+
 priv fn read_link(mut a: App, mut w: Work) needs { Jobs, std.sys.Clock } fails { Fault } {
     a.now.looking = !a.now.out.busy()
     if is_file(a.now.url) { w.begin(.Look, "ffprobe", ["ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters", a.now.url.clone()], 0.0)?; return }
     // YouTube gives an account no lists, which play at once, only files that it gives out some seconds later.
-    let args: Vec<str> = ["yt-dlp", "--no-playlist", "--playlist-items", "1", "--no-warnings", "--sponsorblock-mark", ad_names(), "-j"]
-    if !w.known { args.push("--no-cookies-from-browser") }
+    let args = look_args(w.known)
     args.push("--")
     args.push(a.now.url.trim())
     w.begin(.Look, "yt-dlp", args, 0.0)?
@@ -180,6 +191,7 @@ priv fn ffmpeg(w: Work, args: Vec<str>) -> Vec<str> {
 priv fn wanted(a: App) -> str { "${a.now.out.version()} ${a.now.out.start} ${a.now.out.end} ${a.now.out.name}" }
 
 priv fn take(mut a: App, mut w: Work) needs { Jobs, std.sys.Clock, std.sys.Fs } fails { Fault } {
+    w.way = 0
     if a.settings.save_words && a.now.media.words.len() > 0 && !w.has_words(a.now.media.own) { read_words(a, mut w, a.now.media.own)?; return }
     let file = w.at("clip.mp4")
     if w.taken == wanted(a) && (std.sys.Fs.exists(file) ?? false) { a.tell(.Taken); return }
@@ -193,7 +205,8 @@ priv fn take(mut a: App, mut w: Work) needs { Jobs, std.sys.Clock, std.sys.Fs } 
 priv fn make(mut a: App, mut w: Work) needs { Jobs, std.sys.Clock, std.sys.Fs } fails { Fault } {
     if a.now.out.plan.copy { w.made = w.at("clip.mp4"); weigh(mut a, w)?; return }
     w.made = w.at("made.mp4")
-    w.begin(.Encode, "ffmpeg", ffmpeg(w, encode_args(a.now.out.plan, a.now.out.cuts(), w.at("clip.mp4"), w.made)), 0.0)?
+    w.way = way_from(a.now.out.plan.codec, w.way) ?? w.way
+    w.begin(.Encode, "ffmpeg", ffmpeg(w, encode_args(a.now.out.plan, a.now.out.cuts(), w.at("clip.mp4"), w.made, w.way)), 0.0)?
 }
 
 /// Whether those subtitles of the whole film are on the disk.
@@ -307,9 +320,14 @@ priv fn perform(mut a: App, mut w: Work, act: Act) needs { Jobs, Player, Desk, s
 }
 
 /// Tries once more what may work the second time, and says the rest where it was asked for.
-priv fn settle(mut a: App, mut w: Work, fault: Fault) needs { Jobs, std.sys.Clock } {
+priv fn settle(mut a: App, mut w: Work, fault: Fault) needs { Jobs, std.sys.Clock, std.sys.Fs } {
     let working = w.job is .Some(_)
     w.stop()
+    // A computer has only some of the encoders.
+    if working && w.kind == .Encode && !(fault is .Missing(_)) && way_from(a.now.out.plan.codec, w.way + 1) is .Some(way) {
+        w.way = way
+        try { make(mut a, mut w)?; return } catch { _ => () }
+    }
     // Links go stale after a few hours, so a clip that could not be taken gets fresh ones.
     let again = working && !w.again && match w.kind {
         .Take => !(fault is .Missing(_))
