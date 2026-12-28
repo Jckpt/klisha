@@ -7,8 +7,8 @@
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
 #include <os/lock.h>
-#include "mpv/client.h"
-#include "mpv/render_gl.h"
+#include "../mpv/client.h"
+#include "../mpv/render_gl.h"
 
 // libmpv is where Homebrew puts it, like yt-dlp and ffmpeg, which are not a part of the app either.
 #define FUNCTIONS(X) \

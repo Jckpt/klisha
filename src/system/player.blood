@@ -1,4 +1,4 @@
-/// What the Mac itself does for the app: plays the film over the window's dark rectangle, and saves files.
+/// What the system itself does for the app: plays the film over the window's dark rectangle, and saves files.
 namespace klisha
 
 /// Plays the film. `Player.Live` is libmpv.
@@ -31,16 +31,16 @@ pub service Player {
     fn loaded() -> Vec<(f64, f64)>
 }
 
-/// What the Mac does with files, the clipboard, the web and the pointer, and with the window.
+/// What the system does with files, the clipboard, the web and the pointer, and with the window.
 pub service Desk {
     /// Copies a file to Downloads, with its subtitles beside it if there are any. Says where it is then.
     fn save(file: str, words: str, name: str) -> str fails { Fault }
-    /// Shows a file in the Finder.
+    /// Shows a file in the Finder, or what the system has for that.
     fn reveal(file: str)
     /// Where the app itself is.
     fn home() -> str
     fn clipboard() -> str
-    /// Asks for a film on the disk. Empty when the person changed their mind.
+    /// Asks for a film on the disk. Empty when the person changed their mind, and also when the answer comes later, as if it was dropped.
     fn choose() -> str
     /// Files and links that were dropped on the window, or opened with the app, since the last look.
     fn dropped() -> Vec<str>
@@ -101,218 +101,199 @@ pub struct Seen {
     pub dim: bool = false
 }
 
-/// The first `n` bytes of what the Mac wrote.
+/// The first `n` bytes of what the system wrote.
 priv fn said(room: Vec<u8>, n: i64) -> str { std.text.from_utf8_lossy(room[0..n.to_u64()]) }
 
 priv fn spot(at: [f64]) -> Spot { Spot { x: at[0].to_f32(), y: at[1].to_f32(), wide: at[2].to_f32(), tall: at[3].to_f32() } }
 
-pub layer Player.Live: Player needs { Mac } {
-    fn tab(id: u64) { Mac.tab(id.to_i64()) }
-    fn forget(id: u64) { Mac.forget(id.to_i64()) }
-    fn memory(id: u64, pid: u64) -> f64 { Mac.memory(id.to_i64(), pid.to_i64()) }
+pub layer Player.Live: Player needs { Native } {
+    fn tab(id: u64) { Native.tab(id.to_i64()) }
+    fn forget(id: u64) { Native.forget(id.to_i64()) }
+    fn memory(id: u64, pid: u64) -> f64 { Native.memory(id.to_i64(), pid.to_i64()) }
     fn open(film: Preview) -> bool {
         let cuts: Vec<f64> = []
         for (from, to) in film.cuts { cuts.push(from); cuts.push(to) }
-        Mac.open(film.video, film.audio, film.headers, film.ready_at, film.length, cuts) == 1
+        Native.open(film.video, film.audio, film.headers, film.ready_at, film.length, cuts) == 1
     }
     fn why() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.why(mut room)
+        let n = Native.why(mut room)
         said(room, n)
     }
-    fn close() { Mac.close() }
+    fn close() { Native.close() }
     fn seen() -> Seen {
-        let film: Film = match Mac.state() { 0 => .Nothing, 1 => .Loading, 2 => .Ready, _ => .Broken }
-        let (whole, dim, over) = (Mac.whole() == 1, Mac.dim() == 1, Mac.over() == 1)
+        let film: Film = match Native.state() { 0 => .Nothing, 1 => .Loading, 2 => .Ready, _ => .Broken }
+        let (whole, dim, over) = (Native.whole() == 1, Native.dim() == 1, Native.over() == 1)
         if film != .Ready { return Seen { film, waiting: film == .Loading, whole, dim, over } }
-        let seeking = Mac.seeking() == 1
-        Seen { film, seeking, waiting: seeking || Mac.waiting() == 1, playing: Mac.playing() == 1, at: Mac.time(), duration: Mac.duration(), width: Mac.width(), height: Mac.height(), alone: Mac.alone() == 1, whole, dim, over }
+        let seeking = Native.seeking() == 1
+        Seen { film, seeking, waiting: seeking || Native.waiting() == 1, playing: Native.playing() == 1, at: Native.time(), duration: Native.duration(), width: Native.width(), height: Native.height(), alone: Native.alone() == 1, whole, dim, over }
     }
     fn show(screen: Screen, volume: f64, speed: f64) {
         // Ears hear equal steps when the squares are even.
-        Mac.loud(volume * volume)
-        Mac.speed(speed)
-        Mac.place(match screen { .Hidden => 0, .Trim => 1, .Export => 2, .Full => 3 })
+        Native.loud(volume * volume)
+        Native.speed(speed)
+        Native.place(match screen { .Hidden => 0, .Trim => 1, .Export => 2, .Full => 3 })
     }
-    fn dusk(tab: u64, picture: str) { Mac.dusk(tab.to_i64(), picture) }
+    fn dusk(tab: u64, picture: str) { Native.dusk(tab.to_i64(), picture) }
     fn coats(list: Vec<Coat>, beat: f64) {
         let all: Vec<f64> = []
         for c in list {
             let (kind, part): (f64, f64) = match c.look { .Nothing => (0.0, 0.0), .Exports(x) => (1.0, x), .Failed(x) => (2.0, x), .Saved { green } => (if green { 3.0 } else { 0.0 }, 1.0) }
             for x in [c.tab.to_f64(), c.left.to_f64(), c.wide.to_f64(), kind, part, c.ground.to_f64()] { all.push(x) }
         }
-        Mac.coats(all, beat)
+        Native.coats(all, beat)
     }
     fn peek(left: f64, foot: f64, tile: Option<Tile>) {
         let t = tile ?? Tile { width: 1.0, height: 1.0 }
         let (w, h) = t.size()
-        Mac.peek(t.sheet, t.headers, t.col.to_i32(), t.row.to_i32(), t.cols.to_i32(), t.height / t.width, left, foot, w, h)
+        Native.peek(t.sheet, t.headers, t.col.to_i32(), t.row.to_i32(), t.cols.to_i32(), t.height / t.width, left, foot, w, h)
     }
-    fn hush(on: bool) { Mac.hush(if on { 1 } else { 0 }) }
-    fn play(on: bool) { Mac.play(if on { 1 } else { 0 }) }
-    fn seek(at: f64) { Mac.seek(at) }
+    fn hush(on: bool) { Native.hush(if on { 1 } else { 0 }) }
+    fn play(on: bool) { Native.play(if on { 1 } else { 0 }) }
+    fn seek(at: f64) { Native.seek(at) }
     fn loaded() -> Vec<(f64, f64)> {
         let room: Vec<f64> = Vec.filled(32, 0.0)
-        let n = Mac.loaded(mut room).to_u64()
+        let n = Native.loaded(mut room).to_u64()
         let all: Vec<(f64, f64)> = []
         for i in 0..n { all.push((room[2 * i], room[2 * i + 1])) }
         all
     }
 }
 
-pub layer Desk.Live: Desk needs { Mac } {
+pub layer Desk.Live: Desk needs { Native } {
     fn save(file: str, words: str, name: str) -> str fails { Fault } {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.save(file, words, name, mut room)
+        let n = Native.save(file, words, name, mut room)
         if n == 0 { fail .Unsaved }
         said(room, n)
     }
-    fn reveal(file: str) { Mac.reveal(file) }
+    fn reveal(file: str) { Native.reveal(file) }
     fn home() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.home(mut room)
+        let n = Native.home(mut room)
         said(room, n)
     }
     fn clipboard() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.paste(mut room)
+        let n = Native.paste(mut room)
         said(room, n)
     }
     fn choose() -> str {
         let room: Vec<u8> = Vec.filled(4096, 0)
-        let n = Mac.choose(mut room)
+        let n = Native.choose(mut room)
         said(room, n)
     }
-    fn dragged() -> bool { Mac.dragged() == 1 }
-    fn space() -> bool { Mac.space() == 1 }
-    fn held() -> bool { Mac.held() == 1 }
-    fn carry() { Mac.carry() }
-    fn fill() { Mac.fill() }
-    fn sure() -> bool { Mac.sure() == 1 }
+    fn dragged() -> bool { Native.dragged() == 1 }
+    fn space() -> bool { Native.space() == 1 }
+    fn held() -> bool { Native.held() == 1 }
+    fn carry() { Native.carry() }
+    fn fill() { Native.fill() }
+    fn sure() -> bool { Native.sure() == 1 }
     fn sign(site: str) -> Vec<u8> {
         let room: Vec<u8> = Vec.filled(SIGN * SIGN * 4, 0)
-        if Mac.sign(site, mut room) == 1 { room } else { [] }
+        if Native.sign(site, mut room) == 1 { room } else { [] }
     }
     fn page(at: str) -> str {
         let room: Vec<u8> = Vec.filled(16384, 0)
-        let n = Mac.page(at, mut room)
+        let n = Native.page(at, mut room)
         said(room, n)
     }
     fn middle() -> Option<Spot> {
         let at: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
-        if Mac.middle(mut at) == 1 { .Some(spot(at)) } else { .None }
+        if Native.middle(mut at) == 1 { .Some(spot(at)) } else { .None }
     }
     fn pointer() -> Spot {
         let at: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
-        Mac.pointer(mut at)
+        Native.pointer(mut at)
         spot(at)
     }
     fn dropped() -> Vec<str> {
         let room: Vec<u8> = Vec.filled(65536, 0)
-        let n = Mac.dropped(mut room)
+        let n = Native.dropped(mut room)
         if n == 0 { [] } else { said(room, n).split("\n") }
     }
 }
 
-pub extern service Mac {
-    @target(os = "macos")
+/// The functions in `system/mac`, or in `system/desk` with those of `system/linux` or `system/win`.
+pub extern service Native {
     fn open(video: [u8], audio: [u8], headers: [u8], ready_at: f64, length: f64, cuts: [f64]) -> i32 = "klisha_open"
-    @target(os = "macos")
     fn tab(id: i64) = "klisha_tab"
-    @target(os = "macos")
     fn forget(id: i64) = "klisha_forget"
-    @target(os = "macos")
     fn memory(id: i64, pid: i64) -> f64 = "klisha_memory"
     /// Copies what went wrong into `out` and returns its length.
-    @target(os = "macos")
     fn why(mut out: [u8]) -> i64 = "klisha_why"
-    @target(os = "macos")
     fn close() = "klisha_close"
-    @target(os = "macos")
     fn space() -> i32 = "klisha_space"
-    @target(os = "macos")
     fn sign(site: [u8], mut out: [u8]) -> i32 = "klisha_sign"
-    @target(os = "macos")
     fn page(at: [u8], mut out: [u8]) -> i64 = "klisha_page"
-    @target(os = "macos")
     fn dusk(tab: i64, picture: [u8]) = "klisha_dusk"
-    @target(os = "macos")
     fn coats(list: [f64], beat: f64) = "klisha_coats"
-    @target(os = "macos")
     fn dim() -> i32 = "klisha_dim"
     /// 0 hides the film, 1 is for the trimming screen, 2 for the export screen, 3 for the whole screen.
-    @target(os = "macos")
     fn place(screen: i32) = "klisha_place"
     /// 0 nothing open, 1 loading, 2 ready, 3 failed.
-    @target(os = "macos")
     fn state() -> i32 = "klisha_state"
     /// Whether the film is on its way to where it should be.
-    @target(os = "macos")
     fn seeking() -> i32 = "klisha_seeking"
     /// Whether the film should play but has nothing to play yet.
-    @target(os = "macos")
     fn waiting() -> i32 = "klisha_waiting"
-    @target(os = "macos")
     fn playing() -> i32 = "klisha_playing"
-    @target(os = "macos")
     fn time() -> f64 = "klisha_time"
-    @target(os = "macos")
     fn duration() -> f64 = "klisha_duration"
-    @target(os = "macos")
     fn width() -> f64 = "klisha_width"
-    @target(os = "macos")
     fn height() -> f64 = "klisha_height"
     /// An empty `sheet` takes the picture away. `tall` is how high it is for its width.
-    @target(os = "macos")
     fn peek(sheet: [u8], headers: [u8], col: i32, row: i32, cols: i32, tall: f64, left: f64, foot: f64, w: f64, h: f64) = "klisha_peek"
-    @target(os = "macos")
     fn alone() -> i32 = "klisha_alone"
     fn over() -> i32 = "klisha_over"
-    @target(os = "macos")
     fn whole() -> i32 = "klisha_whole"
-    @target(os = "macos")
     fn fill() = "klisha_fill"
-    @target(os = "macos")
     fn held() -> i32 = "klisha_held"
-    @target(os = "macos")
     fn carry() = "klisha_carry"
-    @target(os = "macos")
     fn sure() -> i32 = "klisha_sure"
-    @target(os = "macos")
     fn play(on: i32) = "klisha_play"
-    @target(os = "macos")
     fn loud(volume: f64) = "klisha_loud"
-    @target(os = "macos")
     fn speed(speed: f64) = "klisha_speed"
-    @target(os = "macos")
     fn seek(at: f64) = "klisha_seek"
-    @target(os = "macos")
     fn loaded(mut out: [f64]) -> i32 = "klisha_loaded"
     /// Copies the path of the app into `out` and returns its length, or 0 when the program is not in one.
-    @target(os = "macos")
     fn home(mut out: [u8]) -> i64 = "klisha_home"
     /// Copies the path of the chosen file into `out` and returns its length, or 0.
-    @target(os = "macos")
     fn choose(mut out: [u8]) -> i64 = "klisha_choose"
-    @target(os = "macos")
     fn dragged() -> i32 = "klisha_dragged"
     /// These two tell `x`, `y`, `wide` and `tall` of a `Spot`.
-    @target(os = "macos")
     fn middle(mut out: [f64]) -> i32 = "klisha_middle"
-    @target(os = "macos")
     fn pointer(mut out: [f64]) = "klisha_pointer"
-    @target(os = "macos")
     fn hush(on: i32) = "klisha_hush"
     /// Copies what was dropped into `out`, a line each, and returns its length. It is told once.
-    @target(os = "macos")
     fn dropped(mut out: [u8]) -> i64 = "klisha_dropped"
+    /// Gives a link to a Klisha that is open already. 1 when there is one, and only on Windows: the Mac does that by itself.
+    fn pass(link: [u8]) -> i32 = "klisha_pass"
     /// Copies the clipboard's text into `out` and returns its length, or 0 when it has none or too much.
-    @target(os = "macos")
     fn paste(mut out: [u8]) -> i64 = "klisha_paste"
     /// Copies a file to Downloads, and `words` beside it under the same name. Copies its path into `out` and returns the length,
     /// or 0 when it could not.
-    @target(os = "macos")
     fn save(file: [u8], words: [u8], name: [u8], mut out: [u8]) -> i64 = "klisha_save"
-    @target(os = "macos")
     fn reveal(file: [u8]) = "klisha_reveal"
+    /// The window's handle, its size in points, and how many pixels a point has. Off the Mac it comes before all else in a turn.
+    @target(os: "linux", os: "windows")
+    fn window(host: u64, wide: f64, tall: f64, scale: f64) = "klisha_window"
+    /// Whether a `Sight` has changed: 1 when there is a new one, whose size is in `out` then, -1 when there is none any more, or 0.
+    @target(os: "linux", os: "windows")
+    fn sight(which: i32, mut out: [f64]) -> i32 = "klisha_sight"
+    /// Copies the new one in RGBA.
+    @target(os: "linux", os: "windows")
+    fn pixels(which: i32, mut out: [u8]) -> i32 = "klisha_pixels"
+    /// The parts of the bar that are pressed, four numbers for each. By the rest of it the window is taken.
+    @target(os: "windows")
+    fn bar(spots: [f64]) = "klisha_bar"
+    /// Starts a program, its name and its arguments with a zero after every one. What it prints goes to files in `dir`, as
+    /// `job.blood` has them. Not before `at` in Unix time. Returns its number, or 0.
+    @target(os: "windows")
+    fn start(dir: [u8], args: [u8], at: f64) -> i64 = "klisha_start"
+    /// Has a program wait for its last argument, which `start` gets after the same ones and `--`. Does nothing while one waits.
+    @target(os: "windows")
+    fn warm(dir: [u8], args: [u8]) = "klisha_warm"
+    @target(os: "windows")
+    fn stop(job: i64) = "klisha_stop"
 }

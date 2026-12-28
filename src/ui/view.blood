@@ -1,4 +1,5 @@
-/// How the window looks. The film itself lies over it, see `layout` in `system/mac/player.m`.
+/// How the window looks. On the Mac the film itself lies over it, see `layout` in `system/mac/player.m`, and on Windows under it, see
+/// `system/win/stage.c`. Elsewhere it is one of the `Sights`.
 namespace klisha
 
 /// A corner is as round as what lies in it and the space between them. The window is 16: 8 around the film and 8 for its own.
@@ -8,13 +9,17 @@ const ROUND: f32 = 8.0
 const RIM: f32 = 10.0
 const GAP: f32 = 12.0
 /// The Mac's own bar is 40 points high. Its three buttons are there, the tabs beside them, and what is done to the film at its end.
-const TOP: f32 = 40.0
+/// On Windows it is as high as the window's own buttons, and all is in line with them.
+const TOP: f32 = if std.os.windows() { 32.0 } else { 40.0 }
 const ROW: f32 = 32.0
 /// A line of a popup or a menu, and the list that opens in one.
 const MENU_ROW: f32 = 34.0
 const LIST_W: f32 = 180.0
 const EXPORT_W: f32 = 576.0
 const EXPORT_H: f32 = 240.0
+/// The small film in the popup for an export.
+const SMALL_W: f32 = 270.0
+const SMALL_H: f32 = 152.0
 
 priv const BACK: u32 = 0x0a0a0a
 priv const INK: u32 = 0xfafafa
@@ -36,11 +41,25 @@ const BLUE: u32 = 0x3b82f6
 
 priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
+/// The colour of what the system lays its own things under, or nothing where they lie below and bring theirs.
+priv fn under(hex: u32) -> ui.Color { if std.os.windows() { ui.Color.clear() } else { rgb(hex) } }
+
+/// Whether the system lays smoke in the place of a film, and coloured grounds under the tabs.
+pub fn smokes() -> bool { std.os.macos() || std.os.windows() }
+
 /// The space before something, from the left and from the top.
 priv fn inset(left: f32, top: f32) -> ui.Insets { ui.Insets { left, top, right: 0.0, bottom: 0.0 } }
 
 /// For a button whose label is only heard, by VoiceOver.
 priv fn silent() -> ui.Font { ui.Font.sized(0.0, ui.FACE_REGULAR) }
+
+/// What the times are written in: like all else, but with digits that are all as wide, so that nothing moves while they count.
+/// The Mac has that itself. Blood takes one of a typewriter for it on Windows, where Segoe UI is right, see `main`. That of
+/// everything else there, Segoe UI Variable, has a narrow 1.
+pub const TIMES: u8 = if std.os.windows() { ui.FACE_USER } else { ui.FACE_TABULAR_MONO }
+/// The same for what lies on the film. Windows draws letters thin where the window can be seen through, so they are bolder there.
+pub const TIMES_OVER: u8 = if std.os.windows() { ui.FACE_USER + 1u8 } else { TIMES }
+const OVER: u8 = if std.os.windows() { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
 
 priv fn plain(mut v: ui.View<Msg>, size: f32, face: u8, hex: u32) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(hex)) })
@@ -140,7 +159,7 @@ priv fn tail(mut v: ui.View<Msg>, place: ui.StyleId, up: bool, hex: u32) {
 /// The one sign of waiting, in the panel and on the film.
 priv fn waits(mut v: ui.View<Msg>) { ui.kit.spinner(mut v, "waits", 32.0, rgb(SOFT)) }
 
-priv const WAIT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.45, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.1, bounce: 0.0 } }
+priv const WAIT: motion.Token = motion.Token { enter: motion.Spring { duration: 0.45, bounce: 0.0 }, exit: motion.Spring { duration: 0.1, bounce: 0.0 } }
 
 /// A button with a picture, its middle at `x` and its top at `y` in the window. While the pointer is over it, `hint` says what it does.
 priv fn tool_on(mut v: ui.View<Msg>, mut hint: Hint, x: f32, y: f32, key: str, label: str, icon: Icon, move msg: Msg, ground: ui.Color, lit: ui.Color, radius: f32, size: f32 = ROW) {
@@ -170,9 +189,9 @@ priv fn cross(mut v: ui.View<Msg>, mut hint: Hint, w: f32, h: f32) {
 /// How much of the film its line and buttons cover.
 const COVERED: f32 = 90.0
 /// For what lies on the film: hardly seen, but not a jump.
-priv const SIGNED: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.15, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.09, bounce: 0.0 } }
-priv const BLINK: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.05, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.05, bounce: 0.0 } }
-priv const FADE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.12, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.1, bounce: 0.0 } }
+priv const SIGNED: motion.Token = motion.Token { enter: motion.Spring { duration: 0.15, bounce: 0.0 }, exit: motion.Spring { duration: 0.09, bounce: 0.0 } }
+priv const BLINK: motion.Token = motion.Token { enter: motion.Spring { duration: 0.05, bounce: 0.0 }, exit: motion.Spring { duration: 0.05, bounce: 0.0 } }
+priv const FADE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.12, bounce: 0.0 }, exit: motion.Spring { duration: 0.1, bounce: 0.0 } }
 
 const TRACK: f32 = 88.0
 
@@ -202,7 +221,7 @@ priv fn draw_sound(mut v: ui.View<Msg>, mut hint: Hint, a: App, x: f32, y: f32) 
 /// What lies on the film: the bar to trim on, or as far as it is `shown` the line of the film with its buttons.
 priv fn draw_over(mut v: ui.View<Msg>, mut hint: Hint, a: App, shown: f32, round: f32) {
     let place = v.style(ui.Style { overlay: true, blocks_input: false, opacity: if a.trimming() { 1.0 } else { shown } })
-    let bad = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(RED)), bg: .Some(ui.Color.from_rgb(0x000000, 0.6)), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let bad = v.style(ui.Style { font: ui.Font.aligned(12.0, OVER, .Center), color: .Some(rgb(RED)), bg: .Some(ui.Color.from_rgb(0x000000, 0.6)), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0) })
     let top = v.style(ui.Style { pad: ui.Insets.all(PAD) })
     if shown <= 0.01 && !a.trimming() { return }
     v.col("place", ui.Box { h: .Fill, style: place }) { mut v =>
@@ -363,7 +382,7 @@ priv fn play_tool(s: State) -> (str, Icon) { if s.playing || s.resume { ("Pause 
 /// Where the film is: a press on it plays or stops it, and two fill the screen.
 priv fn draw_stage(mut v: ui.View<Msg>, a: App, radius: f32) {
     let tall = if a.filled { v.height() } else { film_h(mut v) }
-    let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius, color: .Some(rgb(SOFT)), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), pad: ui.Insets.xy(12.0, std.num.max(tall / 2.0 - 8.0, 0.0)) })
+    let black = v.style(ui.Style { bg: .Some(under(0x000000)), radius, color: .Some(rgb(SOFT)), font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), pad: ui.Insets.xy(12.0, std.num.max(tall / 2.0 - 8.0, 0.0)) })
     let said = if !a.now.has_preview { "This video cannot be shown here. Trimming and the export still work." } else if a.film == .Broken { brief(a.broken, 110) } else { "" }
     v.button_box("stage", said, .Fill, .Fill, black, .Do(.Toggle))
     v.on_input { move ev => if ev.kind is .Down { button: .Left, clicks: 2 } { .Send(.Twice) } else { .Pass } }
@@ -375,6 +394,8 @@ priv fn draw_stage(mut v: ui.View<Msg>, a: App, radius: f32) {
             _ => .None
         }
     }
+    let across = if a.filled { v.width() } else { v.width() - 2.0 * PAD }
+    if a.sights.film is .Some(s) { draw_sight(mut v, "film", s, across, tall, radius) } else if a.film == .Loading && a.sights.dusk is .Some(s) { draw_sight(mut v, "dusk", s, across, tall, radius, 0.35) }
     let fast = v.spring("fast", if a.fast() { 1.0 } else { 0.0 }, SIGNED)
     if fast > 0.01 {
         let top = v.style(ui.Style { overlay: true, blocks_input: false, opacity: std.num.min(fast, 1.0), pad: inset(0.0, 16.0) })
@@ -441,7 +462,7 @@ priv fn draw_controls(mut v: ui.View<Msg>, mut hint: Hint, a: App, round: f32) {
     let s = a.now.state.clone()
     let (left, bottom) = film_edge(mut v, a)
     let shade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x000000, 0.0), to: ui.Color.from_rgb(0x000000, 0.8), vertical: true }), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: round, bl: round }), pad: ui.Insets { left: SIDE, top: 16.0, right: SIDE, bottom: FOOT } })
-    let mono = plain(mut v, 13.0, ui.FACE_TABULAR_MONO, INK)
+    let mono = plain(mut v, 13.0, TIMES_OVER, INK)
     let y = bottom - FOOT - ROW
     let right = v.width() - left - SIDE
     // Above what can be pressed: the gap, the times, and the space over them.
@@ -451,7 +472,7 @@ priv fn draw_controls(mut v: ui.View<Msg>, mut hint: Hint, a: App, round: f32) {
             let part = s.source.chapter(s.head)
             if part.len() > 0 {
                 v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
-                let soft = plain(mut v, 13.0, ui.FACE_REGULAR, INK)
+                let soft = plain(mut v, 13.0, OVER, INK)
                 v.text("chapter", brief(part, 60), soft)
             }
             v.space()
@@ -541,12 +562,15 @@ priv fn draw_bubble(mut v: ui.View<Msg>, a: App, at: f64, looks: bool) {
     let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(c.left, v.height() - c.foot - h) })
     let look = v.style(ui.Style { bg: .Some(rgb(DARK)), radius: 8.0 })
     let to_point = v.style(ui.Style { pad: inset(c.point - 6.0, 0.0) })
-    let mono = plain(mut v, 13.0, ui.FACE_TABULAR_MONO, INK)
+    let mono = plain(mut v, 13.0, TIMES, INK)
     let part = if looks { a.now.state.source.chapter(t) } else { "" }
     v.col("peek", ui.Box { h: .Fill, style: place }) { mut v =>
         v.decorative()
         v.col("card", ui.Box { w: .Fixed(c.wide), h: .Fixed(h + 24.0), align: .Center, style: look }) { mut v =>
-            v.spacer("picture", .Fixed(w), .Fixed(h))
+            if tile is .Some(_) && a.sights.tile is .Some(s) {
+                v.spacer("above", .Fixed(1.0), .Fixed(BUBBLE))
+                draw_sight(mut v, "sight", s, w, h - BUBBLE, 5.0)
+            } else { v.spacer("picture", .Fixed(w), .Fixed(h)) }
             v.row("time", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v =>
                 v.text("at", stamp(t), mono)
                 // The name of the chapter goes beside the time, where there is room for it.
@@ -584,25 +608,28 @@ priv fn draw_film(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
 /// How wide the two buttons at the end of the Mac's bar are, as round as the space between them and the corner of the window.
 const CUTS: f32 = 32.0
 const SAVES: f32 = 64.0
-const ENDS_H: f32 = TOP - 2.0 * PAD
+const ENDS_H: f32 = 24.0
 const ENDS: f32 = CUTS + PAD + SAVES + PAD
+
+/// How much of the bar's end the window's own buttons take, which only Windows has there.
+pub fn buttons() -> f32 { if std.os.windows() { 138.0 } else { 0.0 } }
 
 /// How wide they are with the one for an update, when there is something newer.
 pub fn App.ends(a: App) -> f32 { if a.renewal.shows() { CUTS + PAD + ENDS } else { ENDS } }
 
 /// What is done to the film: trim it, and export it. Before that, the way to an update.
 priv fn draw_ends(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
-    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: v.width() - a.ends(), top: PAD, right: PAD, bottom: 0.0 } })
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: v.width() - a.ends() - buttons(), top: (TOP - ENDS_H) / 2.0, right: PAD, bottom: 0.0 } })
     let button = ui.Style { bg: .Some(rgb(MUTED)), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(0x4a4a4a)), color: .Some(rgb(INK)), radius: ROUND, opacity: if a.now.open { 1.0 } else { 0.4 } }
     let ready = a.now.open && !a.now.out.busy()
     let look = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), opacity: if ready { 1.0 } else { 0.4 }, ..button })
     let light: Option<ui.Color> = .Some(rgb(LIGHT))
     let bare = v.style(if a.trims && a.now.open { ui.Style { font: silent(), bg: light, hover_bg: .Some(rgb(LIT)), pressed_bg: .Some(rgb(PRESS)), ..button } } else { ui.Style { font: silent(), ..button } })
     let always = v.style(ui.Style { font: silent(), opacity: 1.0, ..button })
-    v.row("ends", ui.Box { h: .Fixed(PAD + ENDS_H), gap: PAD, style: place }) { mut v =>
+    v.row("ends", ui.Box { h: .Fixed((TOP + ENDS_H) / 2.0), gap: PAD, style: place }) { mut v =>
         if a.renewal.shows() {
             let says = a.renewal.says()
-            if v.hover_within(v.scope_id().child("renew")) { hint = Hint { text: brief(says, 60), x: v.width() - a.ends() + CUTS / 2.0, y: 2.0 } }
+            if v.hover_within(v.scope_id().child("renew")) { hint = Hint { text: brief(says, 60), x: v.width() - a.ends() - buttons() + CUTS / 2.0, y: 2.0 } }
             v.stack("renew", ui.Box { w: .Fixed(CUTS), h: .Fixed(ENDS_H) }) { mut v =>
                 v.button_box("press", says, .Fill, .Fill, always, .Renew)
                 v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -611,7 +638,7 @@ priv fn draw_ends(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
                 }
             }
         }
-        if a.now.open && v.hover_within(v.scope_id().child("trim")) { hint = Hint { text: "Trim (T)", x: v.width() - ENDS + CUTS / 2.0, y: 2.0 } }
+        if a.now.open && v.hover_within(v.scope_id().child("trim")) { hint = Hint { text: "Trim (T)", x: v.width() - ENDS - buttons() + CUTS / 2.0, y: 2.0 } }
         v.stack("trim", ui.Box { w: .Fixed(CUTS), h: .Fixed(ENDS_H) }) { mut v =>
             v.button_box("press", "Trim", .Fill, .Fill, bare, .Trim)
             v.describe(if !a.now.open { ui.DISABLED } else if a.trims { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
@@ -628,7 +655,7 @@ priv fn tabs(mut v: ui.View<Msg>, wide: f32, all: Vec<(str, bool, Msg)>) {
     let w = (wide - 6.0) / all.len().to_f32()
     let chosen: f32 = 0.0
     for i in 0..all.len() { if all[i].1 { chosen = i.to_f32() } }
-    let at = v.spring("tab", chosen, ui.motion.SWIFT)
+    let at = v.spring("tab", chosen, motion.SWIFT)
     v.row("tabs", ui.Box { w: .Fixed(wide), h: .Fixed(ROW), style: track }) { mut v =>
         bar(mut v, 3.0 + at * w, 3.0, w, 26.0, BACK, 3.0)
         for (label, on, msg) in all {
@@ -765,8 +792,8 @@ priv fn draw_export(mut v: ui.View<Msg>, mut hint: Hint, a: App) {
         }
         // What is said below is taller than the buttons beside it: by 6 above them, and by 6 below.
         v.row("pair", ui.Box { h: .Fixed(152.0 - 6.0), gap: 16.0 }) { mut v =>
-            let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius: 6.0 })
-            v.rect("thumbnail", ui.Box { w: .Fixed(270.0), h: .Fixed(152.0), style: black })
+            let black = v.style(ui.Style { bg: .Some(under(0x000000)), radius: 6.0 })
+            v.stack("thumbnail", ui.Box { w: .Fixed(SMALL_W), h: .Fixed(SMALL_H), style: black }) { mut v => if a.sights.film is .Some(s) { draw_sight(mut v, "film", s, SMALL_W, SMALL_H, 6.0) } }
             v.col("options", ui.Box { w: .Fixed(290.0), h: .Fixed(152.0), gap: if s.mode is .Size { 28.0 } else { 5.0 } }) { mut v =>
                 if s.mode is .Size { draw_size(mut v, a, 290.0) } else { draw_options(mut v, s) }
             }
@@ -901,30 +928,49 @@ priv fn draw_advanced(mut v: ui.View<Msg>, mut hint: Hint, a: App, page: Page) {
     draw_list(mut v, MORE_W, MORE_H, row, all)
 }
 
+/// Paints a box but for a `hole` in it, through which what lies under the window is seen.
+priv fn around(mut v: ui.View<Msg>, hole: ui.Rect, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    if hole.w <= 0.0 { paint(mut v, x, y, w, h, ink, 0.0); return }
+    paint(mut v, x, y, w, hole.y - y, ink, 0.0)
+    paint(mut v, x, hole.y, hole.x - x, hole.h, ink, 0.0)
+    paint(mut v, hole.x + hole.w, hole.y, x + w - hole.x - hole.w, hole.h, ink, 0.0)
+    paint(mut v, x, hole.y + hole.h, w, y + h - hole.y - hole.h, ink, 0.0)
+}
+
 /// Darkens the window, but for the tabs whose grounds lie below this.
-priv fn draw_shade(mut v: ui.View<Msg>, a: App) {
+priv fn draw_shade(mut v: ui.View<Msg>, a: App, hole: ui.Rect) {
     let (wide, dark) = (v.width(), ui.Color.from_rgb(0x000000, 0.7))
     let r = a.tab_row(wide)
     v.stack("shade", ui.Box { h: .Fill }) { mut v =>
         v.decorative()
         let from: f32 = 0.0
-        paint(mut v, 0.0, 0.0, wide, 5.0, dark, 0.0)
+        paint(mut v, 0.0, 0.0, wide, TABS + 1.0, dark, 0.0)
         for i in r.first..r.first + r.shown {
-            if !a.is_bare(a.look_at(i).0) { continue }
-            paint(mut v, from, 5.0, r.left(i) - from, TAB_H, dark, 0.0)
+            if !smokes() || !a.is_bare(a.look_at(i).0) { continue }
+            paint(mut v, from, TABS + 1.0, r.left(i) - from, TAB_H, dark, 0.0)
             from = r.left(i) + if i == a.at { r.on } else { r.w }
         }
-        paint(mut v, from, 5.0, wide - from, TAB_H, dark, 0.0)
-        paint(mut v, 0.0, 5.0 + TAB_H, wide, 4000.0, dark, 0.0)
+        paint(mut v, from, TABS + 1.0, wide - from, TAB_H, dark, 0.0)
+        let y = TABS + 1.0 + TAB_H
+        around(mut v, hole, 0.0, y, wide, v.height() - y, dark)
+        if hole.w <= 0.0 { return }
+        // The ground of the popup, round at its corners.
+        let (x, top, w, h) = (hole.x - RIM, hole.y - ROW - GAP - RIM, EXPORT_W + 2.0 * RIM, EXPORT_H + 2.0 * RIM)
+        let foot = hole.y + hole.h
+        for (y, high) in [(top, hole.y - top), (foot, top + h - foot)] { bar(mut v, x, y, w, high, BACK, 16.0) }
+        around(mut v, hole, x, top + 16.0, w, h - 32.0, rgb(BACK))
     }
 }
 
 /// A box over a darkened trimming screen. A press beside it closes it, or the list that is open.
 priv fn popup(mut v: ui.View<Msg>, a: App, w: f32, h: f32, listing: bool, body: |mut ui.View<Msg>| -> ()) {
     let shade = v.style(ui.Style { overlay: true })
-    let card = v.style(ui.Style { overlay: true, bg: .Some(rgb(BACK)), border: .Some(rgb(EDGE)), border_w: 1.0, radius: 16.0, pad: ui.Insets.all(RIM) })
+    // The small film lies under the window, where `stage.c` puts it.
+    let through = std.os.windows() && a.now.state.exporting
+    let hole = if through { ui.Rect.new(std.f32.floor(v.width() / 2.0) - w / 2.0, std.f32.floor(v.height() / 2.0) - h / 2.0 + ROW + GAP, SMALL_W, SMALL_H) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let card = v.style(ui.Style { overlay: true, bg: if through { .None } else { .Some(rgb(BACK)) }, border: .Some(rgb(EDGE)), border_w: 1.0, radius: 16.0, pad: ui.Insets.all(RIM) })
     v.stack("popup", ui.Box { h: .Fill, style: shade }) { mut v =>
-        draw_shade(mut v, a)
+        draw_shade(mut v, a, hole)
         v.rect("beside", ui.Box { h: .Fill })
         v.on_click(.Leave)
         v.decorative()
@@ -960,10 +1006,16 @@ priv fn draw_way(mut v: ui.View<Msg>, key: str, label: str, icon: Icon, move msg
 
 /// Where the film will be in a tab with nothing in it yet: the two ways to open one.
 priv fn draw_ways(mut v: ui.View<Msg>, a: App) {
-    let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius: ROUND })
+    let black = v.style(ui.Style { bg: .Some(under(0x000000)), radius: ROUND })
     v.rect("stage", ui.Box { h: .Fill, style: black })
-    // Smoke lies on it, which `dusk.m` draws, so what is to be seen lies over all.
-    if a.dragged || a.now.looking || a.now.load { return }
+    // Smoke lies on it, which `dusk.m` or `dots.c` draws, so what is to be seen lies over all. On Linux there is only the picture that comes out of it.
+    if a.dragged || a.now.looking || a.now.load {
+        if smokes() || a.dragged { return }
+        if a.sights.dusk is .Some(s) { draw_sight(mut v, "dusk", s, v.width() - 2.0 * PAD, film_h(mut v), ROUND, 0.35) }
+        let middle = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.col("waits", ui.Box { h: .Fill, align: .Center, justify: .Center, style: middle }) { mut v => waits(mut v) }
+        return
+    }
     let over = v.style(ui.Style { overlay: true, blocks_input: false })
     v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0, style: over }) { mut v =>
         let both = v.style(ui.Style { bg: .Some(rgb(0x141414)), border: .Some(rgb(0x3a3a3a)), border_w: 1.0, radius: ROUND })
@@ -975,7 +1027,7 @@ priv fn draw_ways(mut v: ui.View<Msg>, a: App) {
             }
         }
         if a.now.error.len() == 0 { return }
-        let said = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(0xffab1a)) })
+        let said = v.style(ui.Style { font: ui.Font.aligned(15.0, OVER, .Center), color: .Some(rgb(0xffab1a)) })
         v.col("said", ui.Box { w: .Fixed(std.num.min(v.width() - 80.0, 560.0)), align: .Center }) { mut v => v.text("words", brief(a.now.error, 300), said) }
     }
 }
@@ -1023,11 +1075,33 @@ priv fn dashes(mut c: ui.canvas.Ctx, wide: f32, tall: f32) {
     }
 }
 
+/// All that a turn may change of what the window shows, in words. While they stay the same it need not be drawn again.
+pub fn App.looks(a: App) -> str {
+    let n = a.now
+    let moves = a.trimming() || a.louder || a.held || a.in_menu() || (if a.filled { !a.alone } else { a.over && !a.alone })
+    let all: Vec<str> = [
+        "${a.film} ${a.waiting} ${a.dim} ${a.dragged} ${a.alone} ${a.over} ${a.whole} ${a.filled} ${a.sign} ${a.fast()} ${a.trims} ${a.broken} ${megabytes(a.takes)}"
+        "${a.id} ${a.born} ${a.shut} ${a.gone.len()} ${a.kept} ${a.signs.len()} ${a.renewal.shows()} ${a.renewal.says()} ${a.renewal.wanted} ${a.renewal.busy}"
+        "${n.open} ${n.looking} ${n.load} ${n.error} ${n.has_preview} ${n.media.words.len()} ${n.track} ${n.lines.len()}"
+        "${n.state.playing} ${n.state.resume} ${n.state.error} ${n.state.note} ${n.state.exporting} ${n.state.duration} ${n.state.from} ${n.state.to} ${n.state.start} ${n.state.end}"
+    ]
+    // Where the film is, and how much of it is there, only while that can be seen.
+    if a.settings.words && n.lines.len() > 0 { all.push("${n.state.head}") }
+    // The line moves by whole points, and the time by whole seconds.
+    let long = if a.trimming() { n.state.to - n.state.from } else { n.state.duration }
+    if moves { all.push("${whole(n.state.head / std.num.max(long, 0.001) * a.wide.to_f64())} ${clock_whole(n.state.head)}"); for (from, to) in a.loaded { all.push("${from} ${to}") } } else { all.push("${n.state.at_end()}") }
+    for i in 0..=a.tabs.len() {
+        let (name, _, doing) = if i == a.at { n.face() } else { a.tabs[a.slot(i)].face() }
+        all.push("${name} ${doing} ${a.is_bare(a.look_at(i).0)}")
+    }
+    std.text.join(all, "\n")
+}
+
 /// How far an arrow key goes, in seconds.
 const SKIP: f64 = 5.0
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(rgb(BACK)), pad: ui.Insets { left: PAD, top: TOP, right: PAD, bottom: PAD } })
+    let root = v.style(ui.Style { bg: .Some(under(BACK)), pad: ui.Insets { left: PAD, top: TOP, right: PAD, bottom: PAD } })
     let hint = Hint {}
     v.stack("window", ui.Box.fill()) { mut v =>
         if a.filled { v.stack("full", ui.Box { h: .Fill }) { mut v => draw_full(mut v, mut hint, a) } } else {
@@ -1059,8 +1133,10 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'o' }, cmd, .Browse)
         v.key(.Char { ch: 't' }, cmd, .Tab(.New))
         v.key(.Char { ch: 'w' }, cmd, .Tab(.Shut(a.at)))
-        v.key(.Tab, ui.Mods { ctrl: true }, .Tab(.Go((a.at + 1) % all)))
-        v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .Tab(.Go((a.at + all - 1) % all)))
+        // What is Command on the Mac is Control elsewhere.
+        let (ctrl, back) = if std.os.macos() { (ui.Mods { ctrl: true }, ui.Mods { ctrl: true, shift: true }) } else { (cmd, ui.Mods { cmd: true, shift: true }) }
+        v.key(.Tab, ctrl, .Tab(.Go((a.at + 1) % all)))
+        v.key(.Tab, back, .Tab(.Go((a.at + all - 1) % all)))
     }
     if !a.now.open || a.now.state.exporting || a.page is .Some(_) { return }
     v.key(.Space, none, .Press { space: true })

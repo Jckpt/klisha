@@ -59,8 +59,8 @@ test "ffmpeg is told to copy both streams from the start of the clip" {
     let args = std.text.join(media().fetch_args(.Some(0), 5.0, 2.5, "/o.mp4"), " ")
     assert args.contains("-ss 5 -i https://x/1080 ") && args.contains("-ss 5 -i https://x/a -t 2.5 -map 0:v:0 -map 1:a:0")
     assert args.contains("-request_size 4000000") && args.contains("-c:v copy")
-    let made = std.text.join(encode_args(make_plan(HD, 10.0, 60.0) ?? Plan {}, [], "/i", "/o"), " ")
-    assert made.contains("h264_videotoolbox") && made.contains("scale=854:480") && made.contains("-t 60 ")
+    let made = std.text.join(encode_args(make_plan(HD, 10.0, 60.0) ?? Plan {}, [], "/i", "/o", 9), " ")
+    assert made.contains(if std.os.macos() { "h264_videotoolbox" } else { "libx264" }) && made.contains("scale=854:480") && made.contains("-t 60 ")
 }
 
 test "dragging keeps the handles in order and snaps" {
@@ -170,7 +170,7 @@ test "every size on the slider can be made" {
 
 test "errors of the programs are said as they are" {
     assert complaint("WARNING: old\nERROR: [youtube] x: Video unavailable\n  more\n") == "ERROR: [youtube] x: Video unavailable"
-    assert Fault.Said("ERROR: odd").say() == "ERROR: odd" && Fault.Missing("ffmpeg").say().contains("brew install ffmpeg")
+    assert Fault.Said("ERROR: odd").say() == "ERROR: odd" && Fault.Missing("ffmpeg").say().contains(match std.os.target() { .MacOs => "brew install ffmpeg", .Windows => "winget install yt-dlp.FFmpeg", _ => "apt install ffmpeg" })
     assert Fault.Said("ERROR: x: The read operation timed out").passes() && !Fault.Said("ERROR: x: Private video").passes()
     assert brief("one two three", 8) == "one two …"
 }
@@ -295,7 +295,7 @@ test "what SponsorBlock marks is passed over while playing, and cut out of an ex
         s.mode = mode
         assert s.planned() is .Some(q) && !q.copy && near(q.seconds, 20.0)
     }
-    let made = std.text.join(encode_args(s.planned() ?? Plan {}, s.cuts(), "/i", "/o"), " ")
+    let made = std.text.join(encode_args(s.planned() ?? Plan {}, s.cuts(), "/i", "/o", 9), " ")
     assert made.contains("select='not(between(t,10") && made.contains("-af aselect=")
     assert s.facts().contains("parts cut out")
     s.start = 25.0
@@ -346,7 +346,7 @@ test "coloured tabs get a ground until a while after, also one that was closed" 
     let a = App { id: 7, now: Tab { saved: true, green: true }, tabs: [Tab { work: Work { tab: 8 } }] }
     let hand = Spot { x: 150.0, y: 20.0, wide: 818.0 }
     a.wear(1_000_000_000)
-    assert a.coats(hand) == [Coat { tab: 7, left: 84.0, wide: 212.0, look: .Saved { green: true }, ground: 0x212121 }]
+    assert a.coats(hand) == [Coat { tab: 7, left: tabs_left(), wide: 212.0, look: .Saved { green: true }, ground: 0x212121 }]
     // What is done with the film ends it, but its ground falls apart first.
     update(mut a, .Press { space: false })
     a.wear(1_100_000_000)
@@ -441,4 +441,34 @@ test "the player waits for the later of the picture and its sound" {
     m.streams[look.stream].ready_at = 100.0
     // A second to spare.
     assert m.preview(Settings {}) is .Some(p) && p.ready_at == 101.0
+}
+
+test "an old ffmpeg gets no option that it does not know" {
+    assert without_pieces(["ffmpeg", "-request_size", "4000000", "-i", "x", "-request_size", "4000000", "-i", "y"]) == ["ffmpeg", "-i", "x", "-i", "y"]
+}
+
+/// The encoders that are tried for a codec, in their order.
+priv fn tried(codec: Codec) -> str {
+    let (all, at): (Vec<str>, Option<u64>) = ([], way_from(codec, 0))
+    while at is .Some(way) {
+        let args = encode_args(Plan { codec, video_kbps: 1000.0, ..Plan {} }, [], "/i", "/o", way)
+        for i in 1..args.len() { if args[i - 1] == "-c:v" { all.push(args[i].clone()) } }
+        at = way_from(codec, way + 1)
+    }
+    std.text.join(all, " ")
+}
+
+test "on Windows each encoder has its turn, and the processor the last" {
+    if !std.os.macos() {
+        assert tried(.Avc) == if std.os.windows() { "h264_nvenc h264_amf h264_nvenc h264_amf h264_qsv libx264" } else { "libx264" }
+        assert tried(.Vp9) == if std.os.windows() { "vp9_qsv libvpx-vp9" } else { "libvpx-vp9" }
+    }
+}
+
+test "a browser hands over links and nothing else" {
+    assert link_in("klisha://open?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Daqz-KE-bpKQ") == .Some("https://www.youtube.com/watch?v=aqz-KE-bpKQ")
+    assert link_in("klisha://open/?url=https%3a%2f%2fexample.com%2fa&x=1") == .Some("https://example.com/a")
+    for bad in ["klisha://open?url=file%3A%2F%2F%2Fetc%2Fpasswd", "klisha://open?url=C%3A%5Cfilm.mp4", "klisha://open?url=--exec%20calc", "klisha://open?url=https%3A%2F%2Fa.com%2F%0Ab", "klisha://open?url=https%3A%2F%2Fexample.com%2", "https://example.com/film"] {
+        assert link_in(bad) is .None
+    }
 }

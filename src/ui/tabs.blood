@@ -36,8 +36,11 @@ pub fn App.sign_of(a: App, site: str) -> Option<ui.ImageId> {
 
 const TAB_W: f32 = 212.0
 const TAB_H: f32 = 30.0
-/// Where the tabs begin, after the window's own buttons.
-const TABS: f32 = 84.0
+/// Where the tabs begin: on the Mac after the window's own buttons, which are elsewhere on other systems.
+/// Where the tabs begin below the top of the window.
+const TABS: f32 = if std.os.windows() { 0.0 } else { 4.0 }
+
+fn tabs_left() -> f32 { if std.os.macos() { 84.0 } else { PAD } }
 
 const TAB_GAP: f32 = 4.0
 
@@ -62,7 +65,7 @@ const FREE: f32 = 40.0
 /// The row while there is room for `many`, which is not a whole number while one opens or closes.
 priv fn App.row_for(a: App, wide: f32, many: f32) -> TabRow {
     let all = a.tabs.len() + 1
-    let room = wide - TABS - ROW - a.ends() - FREE
+    let room = wide - tabs_left() - ROW - a.ends() - buttons() - FREE
     let same = room / many - TAB_GAP
     if same >= 36.0 || all == 1 { return TabRow { first: 0, shown: all, w: std.num.min(same, TAB_W), on: std.num.min(same, TAB_W), open: a.at } }
     let rest = room - 36.0 - TAB_GAP
@@ -76,22 +79,22 @@ priv fn App.row_for(a: App, wide: f32, many: f32) -> TabRow {
 pub fn megabytes(bytes: f64) -> str { "${whole(bytes / 1048576.0)} MB" }
 
 /// Where a tab begins, or the end of the last one.
-pub fn TabRow.left(r: TabRow, i: u64) -> f32 { TABS + (i - r.first).to_f32() * (r.w + TAB_GAP) + if i > r.open { r.on - r.w } else { 0.0 } }
+pub fn TabRow.left(r: TabRow, i: u64) -> f32 { tabs_left() + (i - r.first).to_f32() * (r.w + TAB_GAP) + if i > r.open { r.on - r.w } else { 0.0 } }
 
 /// Whether the pointer is still at the tabs: a little below and beside them it is.
-pub fn TabRow.near(r: TabRow, x: f32, y: f32) -> bool { x >= 0.0 && x < r.left(r.first + r.shown) + 60.0 && y >= 0.0 && y < 4.0 + ROW + 40.0 }
+pub fn TabRow.near(r: TabRow, x: f32, y: f32) -> bool { x >= 0.0 && x < r.left(r.first + r.shown) + 60.0 && y >= 0.0 && y < TABS + ROW + 40.0 }
 
 /// The tab at a place of the window. The gap after it counts too.
 pub fn TabRow.at(r: TabRow, x: f32, y: f32) -> Option<u64> {
-    if y < 4.0 || y > 4.0 + ROW { return .None }
+    if y < TABS || y > TABS + ROW { return .None }
     for i in r.first..r.first + r.shown { if x >= r.left(i) && x < r.left(i + 1) { return .Some(i) } }
     .None
 }
 
 /// A tab opens from nothing and closes to nothing, and the others make room meanwhile, as in a browser.
-priv const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
+priv const SLIDE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.2, bounce: 0.0 }, exit: motion.Spring { duration: 0.2, bounce: 0.0 } }
 
-/// The tabs, in the Mac's bar. Beside them the window can be taken and moved.
+/// The tabs, in the window's bar. Beside them the window can be taken and moved.
 priv fn draw_tabs(mut v: ui.View<Msg>, mut told: Told, a: App) {
     let r = a.row_for(v.width(), v.spring("many", a.many(), SLIDE))
     let end = r.first + r.shown
@@ -99,11 +102,11 @@ priv fn draw_tabs(mut v: ui.View<Msg>, mut told: Told, a: App) {
     let (born, shut) = (v.spring("born", a.born.to_f32(), SLIDE), v.spring("closed", a.shut.to_f32(), SLIDE))
     // When not all of them fit, they come and go at once.
     let whole = r.shown < a.tabs.len() + 1
-    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(TABS, 4.0) })
-    v.row("tabs", ui.Box { h: .Fixed(4.0 + ROW), align: .Center, style: place }) { mut v =>
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(tabs_left(), TABS) })
+    v.row("tabs", ui.Box { h: .Fixed(TABS + ROW), align: .Center, style: place }) { mut v =>
         let lit: Option<u64> = .None
         for i in r.first..end { if v.hover_within(v.scope_id().child("tab${i}")) { lit = .Some(i) } }
-        let x = TABS
+        let x = tabs_left()
         for i in r.first..=end {
             for g in a.gone {
                 let part = 1.0 - std.num.clamp(shut - (g.n - 1).to_f32(), 0.0, 1.0)
@@ -128,7 +131,7 @@ priv fn draw_tabs(mut v: ui.View<Msg>, mut told: Told, a: App) {
             v.row("gap${i}", ui.Box { w: .Fixed(TAB_GAP * part), h: .Fixed(TAB_H), align: .Center, justify: .Center }) { mut v => v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fixed(14.0), style: line }) }
         }
         // The plus says enough, so it has no hint.
-        tool_on(mut v, mut Hint {}, x + TAB_H / 2.0, 4.0, "new", "New tab", .Plus, .Tab(.New), ui.Color.clear(), rgb(MUTED), 8.0, TAB_H)
+        tool_on(mut v, mut Hint {}, x + TAB_H / 2.0, TABS, "new", "New tab", .Plus, .Tab(.New), ui.Color.clear(), rgb(MUTED), 8.0, TAB_H)
     }
 }
 
@@ -224,16 +227,26 @@ priv fn tab_button(mut v: ui.View<Msg>, key: str, label: str, icon: Icon, left: 
     }
 }
 
+/// The ground of a tab with an export, as `coat.m` and `dots.c` have it, but plain, for Linux: as far as it is, broken off, or done.
+priv fn draw_coat(mut v: ui.View<Msg>, doing: Doing, w: f32) {
+    let (part, hex): (f64, u32) = match doing { .Exports(x) => (x, 0x484848), .Failed(x) => (x, 0x5a2224), .Saved { green: true } => (1.0, 0x17492a), _ => (0.0, 0) }
+    if part <= 0.0 { return }
+    let round = v.style(ui.Style { clip_children: true, radius: 8.0 })
+    v.stack("coat", ui.Box { w: .Fixed(w), h: .Fixed(TAB_H), style: round }) { mut v => v.decorative(); bar(mut v, 0.0, 0.0, std.num.clamp(part.to_f32(), 0.0, 1.0) * w, TAB_H, hex, if part >= 1.0 { 8.0 } else { 0.0 }) }
+}
+
 /// The tab at `i`, or one that closes, of which only a `part` is there.
 priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>, whole: f32, part: f32, on: bool, face: (str, Badge, Doing)) {
     let (name, badge, doing) = face
     let w = whole * part
     let over = i is .Some(_) && v.hover_within(v.scope_id().child(key))
-    let bare = a.is_bare(id)
+    let bare = smokes() && a.is_bare(id)
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(TAB_H) }) { mut v =>
         let look = v.style(ui.Style { bg: .Some(if bare { ui.Color.clear() } else { rgb(ground(on, over)) }), radius: 8.0, font: silent() })
         if i is .Some(i) { v.button_box("press", name, .Fill, .Fill, look, .Tab(.Go(i))) }
         if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        if i is .Some(i) && !std.os.macos() { v.on_input { move ev => if ev.kind is .Down { button: .Middle, .. } { .Send(.Tab(.Shut(i))) } else { .Pass } } }
+        if !smokes() { draw_coat(mut v, doing, w) }
         // The narrow ones have only their sign, and the open one only its cross.
         let rest: f32 = 17.0 + 8.0 + 8.0 + 28.0
         let small = whole - rest <= 8.0
@@ -259,7 +272,7 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>,
         }
         // It leads to the file.
         if leads && i is .Some(i) {
-            tab_button(mut v, "done", "Show in Finder", .Leave, 7.5, green, INK, .Reveal(i))
+            tab_button(mut v, "done", if std.os.macos() { "Show in Finder" } else { "Show in folder" }, .Leave, 7.5, green, INK, .Reveal(i))
         }
         if counted is .Some(done) {
             let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: inset(std.num.max(w - 49.0, 0.0), 0.0) })
@@ -270,7 +283,7 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>,
         }
         // Not before there is room for it beside the sign.
         if counted is .None && i is .Some(i) && w >= (if small { 20.0 } else { 52.0 }) && (on || (over && !small)) {
-            tab_button(mut v, "shut", "Close tab (⌘W)", .Close, if small { (w - 20.0) / 2.0 } else { w - 26.0 }, green, if on || green { INK } else { SOFT }, .Tab(.Shut(i)))
+            tab_button(mut v, "shut", if std.os.macos() { "Close tab (⌘W)" } else { "Close tab (Ctrl+W)" }, .Close, if small { (w - 20.0) / 2.0 } else { w - 26.0 }, green, if on || green { INK } else { SOFT }, .Tab(.Shut(i)))
         }
     }
 }

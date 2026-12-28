@@ -4,3 +4,7 @@ Klisha.app/
 .DS_Store
 *.dmg
 debug/
+Klisha/
+klisha.exe
+klisha-windows.zip
+/klisha
