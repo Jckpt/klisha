@@ -9,11 +9,14 @@ on:
 permissions:
   contents: write
 
+env:
+  BLOOD: 0.0.25
+
 jobs:
-  build:
+  mac:
     runs-on: macos-26
-    env:
-      BLOOD: 0.0.25
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -30,21 +33,65 @@ jobs:
 
       # The version in Info.plist plus the number of this run, such as 0.3.0.7, so that every release has its own.
       - name: Build
+        id: build
         run: |
           VERSION="$(plutil -extract CFBundleShortVersionString raw mac/Info.plist).$GITHUB_RUN_NUMBER"
           plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" mac/Info.plist
           ./mac/build-app.sh
           codesign --verify --strict Klisha.app
           ./mac/build-dmg.sh "klisha-$VERSION.dmg"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
         with:
           name: Klisha
           path: klisha-*.dmg
 
-      - name: Publish the release
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP/install.ps1"
+          & "$env:RUNNER_TEMP/install.ps1" -Version $env:BLOOD
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+      # No package has libmpv alone, so it lies beside the app.
+      - name: Build
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$VERSION" "klisha-$VERSION.dmg" --target "$GITHUB_SHA" --title "Klisha $VERSION" --generate-notes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          mkdir Klisha
+          blood build klisha.main -o Klisha/klisha.exe
+          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-x86_64-2*.7z' --output mpv.7z
+          7z e mpv.7z -oKlisha libmpv-2.dll
+          Compress-Archive Klisha klisha-windows.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: klisha-windows
+          path: klisha-windows.zip
+
+  # The apps on a Mac take the first file of a release for their update, and GitHub has them in the order of their names. So
+  # that for Windows must come after `klisha-0`.
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [mac, windows]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.mac.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          merge-multiple: true
+      - run: |
+          mv klisha-windows.zip "klisha-windows-$VERSION.zip"
+          gh release create "v$VERSION" "klisha-$VERSION.dmg" "klisha-windows-$VERSION.zip" --target "$GITHUB_SHA" --title "Klisha $VERSION" --generate-notes
