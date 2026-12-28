@@ -2,6 +2,8 @@
 # Installs what Klisha needs on Ubuntu or Debian to be built and to run. Run it with sudo.
 # Blood takes headers only from /usr and /usr/local, so they cannot lie anywhere else.
 set -eu
+# An old list names packages that the servers no longer have.
+apt-get update
 apt-get install -y --no-install-recommends clang-19 curl unzip ffmpeg libmpv2 libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
   libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev mesa-vulkan-drivers
 
