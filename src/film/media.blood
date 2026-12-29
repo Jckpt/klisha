@@ -309,7 +309,7 @@ pub fn Glance.parse(text: str) -> Glance {
 }
 
 /// The name of a file without its folder.
-pub fn file_title(path: str) -> str { (path.rsplit_once("/") catch { NotFound { .. } => return path.clone() }).after.clone() }
+pub fn file_title(path: str) -> str { ((if std.os.windows() { path.replace("\\", "/") } else { path.clone() }).rsplit_once("/") catch { NotFound { .. } => return path.clone() }).after.clone() }
 
 /// A film on the disk, from what ffprobe says about it.
 pub fn Media.of_file(bytes: [u8], path: str) -> Media fails { Fault } {
@@ -561,7 +561,7 @@ pub fn Media.fetch_args(m: Media, version: Option<u64>, start: f64, seconds: f64
     add(mut args, ["-t", secs(seconds), "-map", "0:v:0", "-map", if pick.sound is .Some(_) { "1:a:0" } else { "0:a:0?" }, "-dn", "-sn", "-map_metadata", "-1"])
     // MP4 has no room for VP8 and Vorbis, nor for much else that a file on the disk can have.
     let file = is_file(picture.url)
-    if picture.codec() is .Some(.Vp8) || (file && picture.codec() is .None) { add(mut args, ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "8M"]) } else { add(mut args, ["-c:v", "copy"]) }
+    if picture.codec() is .Some(.Vp8) || (file && picture.codec() is .None) { if std.os.macos() { add(mut args, ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "8M"]) } else { add(mut args, ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-b:v", "8M"]) } } else { add(mut args, ["-c:v", "copy"]) }
     if picture.codec() is .Some(.Hevc) { add(mut args, ["-tag:v", "hvc1"]) }
     if acodec.contains("vorbis") || (file && !FITS.any({ x => acodec == x })) { add(mut args, ["-c:a", "aac", "-b:a", "160k"]) } else { add(mut args, ["-c:a", "copy"]) }
     add(mut args, ["-strict", "-2", "-movflags", "+faststart", out.clone()])
@@ -594,9 +594,28 @@ priv fn push_input(mut args: Vec<str>, s: Stream, start: f64) {
     add(mut args, ["-ss", secs(start), "-i", s.url.clone()])
 }
 
+/// The ways to encode on Windows, the best first: with whose encoder, and whether the picture stays on that card from the first
+/// step to the last. The last one is the processor, which can do it anywhere. Which of them work is found out by trying.
+priv const WAYS: [(str, bool); 6] = [("nvenc", true), ("amf", true), ("nvenc", false), ("amf", false), ("qsv", false), ("", false)]
+
+/// The first way from `way` on that there is for a codec.
+pub fn way_from(codec: Codec, way: u64) -> Option<u64> {
+    let last = WAYS.len() - 1
+    if way > last { return .None }
+    if !std.os.windows() { return if way == 0 { .Some(last) } else { .None } }
+    // Only the cards of Intel make VP9.
+    for i in way..last { if codec != .Vp9 || WAYS[i].0 == "qsv" { return .Some(i) } }
+    .Some(last)
+}
+
 /// Encodes the clip as planned, without the parts in `cuts`. H.264 and HEVC go through the Mac's own encoders, for which `plan.blood` reckons its rates.
-pub fn encode_args(p: Plan, cuts: Vec<(f64, f64)>, input: str, out: str) -> Vec<str> {
-    let args: Vec<str> = ["-i", input.clone()]
+/// On Windows it goes one of the `WAYS`, and on Linux through the encoders that every ffmpeg has.
+pub fn encode_args(p: Plan, cuts: Vec<(f64, f64)>, input: str, out: str, way: u64) -> Vec<str> {
+    let (maker, stays) = WAYS[std.num.min(way, WAYS.len() - 1)]
+    let args: Vec<str> = if maker == "" { [] } else if !stays { ["-hwaccel", "auto"] } else if maker == "nvenc" { ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"] } else {
+        ["-init_hw_device", "d3d11va=card:,vendor_id=0x1002", "-hwaccel", "d3d11va", "-hwaccel_device", "card", "-hwaccel_output_format", "d3d11"]
+    }
+    add(mut args, ["-i", input.clone()])
     add(mut args, ["-t", secs(p.seconds), "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1"])
     let (picture, sound) = ("", "")
     if cuts.len() > 0 {
@@ -612,13 +631,20 @@ pub fn encode_args(p: Plan, cuts: Vec<(f64, f64)>, input: str, out: str) -> Vec<
         sound = "aselect='not(${drop})',asetpts='PTS-(${move_up})/TB',aresample=async=1"
     }
     if sound.len() > 0 { add(mut args, ["-af", sound]) }
-    add(mut args, ["-vf", "${picture}fps=${decimal(p.fps, 3)},scale=${whole(p.width)}:${whole(p.height)}:flags=lanczos,setsar=1", "-pix_fmt", "yuv420p"])
-    match p.codec {
-        .Hevc => add(mut args, ["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-tag:v", "hvc1"])
+    let size = "${whole(p.width)}:${whole(p.height)}"
+    let scale = if !stays { "scale=${size}:flags=lanczos,format=${if maker == "" { "yuv420p" } else { "nv12" }}" } else if maker == "nvenc" { "scale_cuda=${size}:interp_algo=lanczos:format=yuv420p" } else { "vpp_amf=${size}:scale_type=bicubic:format=nv12" }
+    add(mut args, ["-vf", "${picture}fps=${decimal(p.fps, 3)},${scale},setsar=1"])
+    if maker != "" {
+        let name = match p.codec { .Hevc => "hevc", .Vp9 => "vp9", .Av1 => "av1", _ => "h264" }
+        add(mut args, ["-c:v", "${name}_${maker}", "-maxrate", "${whole(p.video_kbps * 1.5)}k", "-bufsize", "${whole(p.video_kbps * 2.0)}k"])
+        if maker == "nvenc" { add(mut args, ["-preset", "p5", "-rc", "vbr"]) } else if maker == "amf" { add(mut args, ["-quality", "quality", "-rc", "vbr_peak"]) }
+        if p.codec == .Hevc { add(mut args, ["-tag:v", "hvc1"]) }
+    } else { match p.codec {
+        .Hevc => if std.os.macos() { add(mut args, ["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-tag:v", "hvc1"]) } else { add(mut args, ["-c:v", "libx265", "-preset", "fast", "-x265-params", "log-level=error", "-tag:v", "hvc1"]) }
         .Vp9 => add(mut args, ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "5", "-row-mt", "1"])
         .Av1 => add(mut args, ["-c:v", "libsvtav1", "-preset", "9"])
-        _ => add(mut args, ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-profile:v", "high"])
-    }
+        _ => if std.os.macos() { add(mut args, ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-profile:v", "high"]) } else { add(mut args, ["-c:v", "libx264", "-preset", "medium", "-profile:v", "high"]) }
+    } }
     add(mut args, ["-b:v", "${whole(p.video_kbps)}k", "-g", whole(p.fps * 4.0)])
     add(mut args, ["-c:a", "aac", "-ac", "2", "-b:a", "${whole(if p.audio_kbps > 0.0 { p.audio_kbps } else { USUAL_SOUND })}k", "-movflags", "+faststart", out.clone()])
     args

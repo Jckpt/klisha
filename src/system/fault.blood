@@ -34,10 +34,19 @@ pub fn Fault.passes(f: Fault) -> bool {
 /// Whether the site wants somebody to be signed in. yt-dlp then tells how to give it cookies.
 pub fn Fault.asks_who(f: Fault) -> bool { f is .Said(text) && text.contains("--cookies") }
 
+/// The command that installs a program, on this system.
+priv fn how_to_get(tool: str) -> str {
+    match std.os.target() {
+        .MacOs => "brew install ${tool}"
+        .Windows => "winget install ${if tool == "ffmpeg" { "yt-dlp.FFmpeg" } else { "yt-dlp.yt-dlp" }}"
+        _ => if tool == "yt-dlp" { "pipx install 'yt-dlp[default,deno]'" } else { "sudo apt install ${tool}" }
+    }
+}
+
 /// The fault in words, for a person.
 pub fn Fault.say(f: Fault) -> str {
     match f {
-        .Missing(tool) => "${tool} is missing. Install it with: brew install ${if tool == "ffprobe" { "ffmpeg" } else { tool.clone() }}"
+        .Missing(tool) => "${tool} is missing. Install it with: ${how_to_get(if tool == "ffprobe" { "ffmpeg" } else { tool.clone() })}"
         .NotStarted(tool) => "${tool} could not be started"
         .Ended { tool, code } => "${tool} ended with error ${code}"
         .Stuck(tool) => "${tool} stopped answering. Try again"

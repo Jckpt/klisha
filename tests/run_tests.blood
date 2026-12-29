@@ -52,6 +52,7 @@ priv layer Staged: Jobs, Player, Desk, Director {
         })
         Job { dir: dir.clone(), tool: tool.clone(), pid: 1 }
     }
+    fn warm(_dir: str, _args: Vec<str>) {}
     fn look(_job: Job) -> Status fails { Fault } {
         match std.sync.Shared.with_mutex(s, { mut s => s.now.clone() }) { .Ends => .Done, .Hangs => .Running(0.0), .Fails(f) => fail f }
     }

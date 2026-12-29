@@ -1,0 +1,24 @@
+/// The pictures that the window draws itself where the system does not lay them over it, as the Mac does.
+namespace klisha
+
+/// One of them, with its size.
+@derive(Copy)
+pub struct Sight { pub image: ui.ImageId, pub w: f32, pub h: f32 }
+
+/// The film, the small picture above its line, and what a film that is being opened looks like. On the Mac there are none.
+pub struct Sights { pub film: Option<Sight> = .None, pub tile: Option<Sight> = .None, pub dusk: Option<Sight> = .None }
+
+/// How large a sight is in a room for it: as large as fits.
+pub fn Sight.size_in(s: Sight, wide: f32, tall: f32) -> ui.Size {
+    let by = std.num.min(wide / std.num.max(s.w, 1.0), tall / std.num.max(s.h, 1.0))
+    ui.Size { w: std.num.max(s.w * by, 1.0), h: std.num.max(s.h * by, 1.0) }
+}
+
+/// Draws it in the middle of a room, `shown` as far as it is.
+pub fn draw_sight(mut v: ui.View<Msg>, key: str, s: Sight, wide: f32, tall: f32, radius: f32, shown: f32 = 1.0) {
+    let clip = v.style(ui.Style { clip_children: true, radius, opacity: shown })
+    v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(tall), align: .Center, justify: .Center, style: clip }) { mut v =>
+        v.decorative()
+        v.image("sight", s.size_in(wide, tall), s.image)
+    }
+}

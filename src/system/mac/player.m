@@ -649,6 +649,7 @@ void klisha_dusk(int64_t tab, const uint8_t *p, uint64_t n) {
 }
 
 // What was dropped on the window waits here until it is asked for.
+int32_t klisha_pass(const uint8_t *link, uint64_t n) { (void)link; (void)n; return 0; }
 int64_t klisha_dropped(uint8_t *out, uint64_t room) {
     if (!g_dropped.count) return 0;
     @autoreleasepool {
