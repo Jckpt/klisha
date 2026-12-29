@@ -3,36 +3,28 @@ Clip, compress, download videos from websites
 
 <img width="1280" height="714" alt="klisha-demo" src="https://github.com/user-attachments/assets/6ca1c86e-5b37-402c-95d0-42878ceb5bc3" />
 
-## Build
+## Installation
 
-Klisha is written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
+### macOS
 
-**macOS**: `./mac/build-app.sh`. It needs `brew install mpv`, which comes with ffmpeg and yt-dlp.
+Needs macOS 15 or newer on Apple silicon, and [Homebrew](https://brew.sh).
 
-**Linux** (Ubuntu 24.04 or newer, also in WSL):
+1. Install dependencies
 
-```sh
-sudo sh linux/install-deps.sh   # libraries, ffmpeg, libmpv and wgpu-native
-pipx install "yt-dlp[default,deno]" # the one from apt is too old for most sites; deno is for YouTube
-BLOOD_CC=clang-19 blood build klisha.main -o klisha
-./klisha
-```
+   ```sh
+   brew install mpv ffmpeg yt-dlp
+   ```
 
-It uses X11 (or XWayland) when there is one. "Open file" needs `zenity` or `kdialog`, but not in WSL.
+2. Download latest .dmg file from [Releases](https://github.com/Jckpt/klisha/releases/latest), open it and drag Klisha to Applications
+3. Run Klisha (the application is not signed so you have to then go to System Settings → Privacy & Security and click **Open Anyway**)
 
-**Windows**: with Blood, Git, LLVM and the C++ build tools of Visual Studio installed, this makes the folder `Klisha`:
+### Windows
 
-```powershell
-powershell -ExecutionPolicy Bypass -File windows\install-deps.ps1   # yt-dlp, ffmpeg and deno, with winget
-powershell -ExecutionPolicy Bypass -File windows\build-app.ps1
-```
+1. Install dependencies:
 
-Any others on the Path will do as well, such as those of Scoop or Chocolatey. Only `libmpv-2.dll` lies beside the app, for no package has it alone.
+   ```sh
+   winget install yt-dlp.yt-dlp
+   ```
 
-## YouTube in Klisha
-
-With [browser/klisha.user.js](browser/klisha.user.js) in Tampermonkey, a click on a YouTube video opens it in Klisha. With Alt, Cmd, Ctrl or Shift held it opens as usual. On Windows this has to be run once, and again when the app moves:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File windows\register-link.ps1 -App Klisha\klisha.exe
-```
+2. Download latest `klisha-windows-….zip` from [Releases](https://github.com/Jckpt/klisha/releases/latest) and unpack it.
+3. Run `klisha.exe`
