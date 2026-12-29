@@ -867,7 +867,7 @@ priv fn draw_settings(mut v: ui.View<Msg>, a: App, page: Page) {
                 v.describe_dialog()
                 if page is .Main {
                     menu_row(mut v, "Quality", if now is .Some(look) { look.label() } else { "None" }, false, false, true, .Settings(.Some(.Quality)))
-                    menu_row(mut v, "Speed", times(a.speed), false, false, true, .Settings(.Some(.Speed)))
+                    menu_row(mut v, "Speed", times(a.settings.speed), false, false, true, .Settings(.Some(.Speed)))
                     if has_words { menu_row(mut v, "Subtitles", if a.settings.words { brief(a.now.media.words[a.now.track].name, 20) } else { "Off" }, false, false, true, .Settings(.Some(.Words))) }
                     menu_row(mut v, "Advanced", "", false, false, true, .Settings(.Some(.Advanced)))
                     return
@@ -882,7 +882,7 @@ priv fn draw_settings(mut v: ui.View<Msg>, a: App, page: Page) {
                     } else {
                         for n in 0..SPEEDS {
                             let to = (SPEEDS - n).to_f64() / 4.0
-                            menu_row(mut v, times(to), "", false, a.speed == to, false, .Speed(to))
+                            menu_row(mut v, times(to), "", false, a.settings.speed == to, false, .Speed(to))
                         }
                     }
                 }

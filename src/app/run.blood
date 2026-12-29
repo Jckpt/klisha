@@ -408,7 +408,7 @@ priv fn watch(mut a: App, hand: Spot) needs { Player, std.sys.Clock } {
     a.wear(std.sys.Clock.now())
     Player.coats(a.coats(hand), a.beat(wide))
     Player.dusk(a.id, if a.is_blank() { "" } else { a.now.glance.picture })
-    Player.show(if !a.now.open { .Hidden } else if a.now.state.exporting && a.drawn { .Export } else if a.filled { .Full } else { .Trim }, a.volume(), if a.fast() { 2.0 } else { a.speed })
+    Player.show(if !a.now.open { .Hidden } else if a.now.state.exporting && a.drawn { .Export } else if a.filled { .Full } else { .Trim }, a.volume(), if a.fast() { 2.0 } else { a.settings.speed })
     if a.peeking() is .Some(x) && a.now.media.tile(a.time_at(x)) is .Some(tile) {
         let c = a.bubble(wide, x, .Some(tile.clone()))
         Player.peek((c.left + BUBBLE).to_f64(), c.foot.to_f64(), .Some(tile))
@@ -474,7 +474,6 @@ pub fn turn(mut a: App, mut w: Work) needs { Jobs, Player, Desk, std.sys.Clock, 
     if a.reveal.len() > 0 { Desk.reveal(std.mem.take(mut a.reveal)) }
     a.dragged = Desk.dragged()
     for x in Desk.dropped() { a.wants.push(x.clone()) }
-    if Desk.middle() is .Some(s) && a.tab_row(s.wide).at(s.x, s.y) is .Some(i) { a.moves.push(.Shut(i)) }
     for g in mut a.gone { g.left -= 1 }
     a.gone.retain { g => g.left > 0 }
     let hand = Desk.pointer()

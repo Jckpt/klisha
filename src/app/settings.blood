@@ -18,6 +18,8 @@ pub struct Settings {
     /// The volume when not muted, from 0 to 1.
     pub sound: f64 = 1.0
     pub muted: bool = false
+    /// How many times as fast the film plays.
+    pub speed: f64 = 1.0
 }
 
 /// What to do with each kind of marked part. At first as in the SponsorBlock extension.
@@ -93,7 +95,7 @@ pub fn Pref.label(p: Pref, of: f64) -> str {
 /// What was kept in `file`, or the usual settings when there is nothing usable.
 pub fn Settings.load(file: str) -> Settings needs { std.sys.Fs } {
     let s = std.json.decode<Settings>(std.sys.Fs.read_text(file) ?? "") ?? Settings {}
-    if s.preview <= 0.0 || s.preview_fps < 0.0 || !(s.sound > 0.0 && s.sound <= 1.0) { return Settings {} }
+    if s.preview <= 0.0 || s.preview_fps < 0.0 || !(s.sound > 0.0 && s.sound <= 1.0) || !(s.speed > 0.0 && s.speed <= SPEEDS.to_f64() / 4.0) { return Settings {} }
     for side in [Page.Advanced, Page.Ads] { for p in side.prefs() { if !p.values().contains(s.get(p)) { return Settings {} } } }
     s
 }

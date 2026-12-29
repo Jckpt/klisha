@@ -313,9 +313,8 @@ void klisha_reveal(const uint8_t *p, uint64_t n) {
 // The window manager's bar moves the window here, so nothing else has to.
 void klisha_carry(void) {}
 
-// Blood draws the film here, and nothing lies under it. It also hears of the middle button by itself.
+// Blood draws the film here, and nothing lies under it.
 void stage(const Scene *s) { (void)s; }
 int32_t klisha_dim(void) { return 0; }
 void klisha_coats(const double *list, uint64_t n, double beat) { (void)list; (void)n; (void)beat; }
-int32_t klisha_middle(double *out, uint64_t room) { (void)out; (void)room; return 0; }
 int32_t klisha_pass(const uint8_t *link, uint64_t n) { (void)link; (void)n; return 0; }

@@ -117,29 +117,10 @@ static void take_over(void) {
 // Whether a film was opened and does not show whole yet.
 int32_t klisha_dim(void) { return g_film && g_film.state != BROKEN && g_dawn < 1; }
 
-// A press of the middle button, which Blood does not hear of: from the top left of the window, until it is asked for.
-static NSPoint g_middle;
-static bool g_pressed;
-
-static void hear_middle(NSWindow *w) {
-    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskOtherMouseUp handler:^NSEvent *(NSEvent *e) {
-        if (e.window != w || e.buttonNumber != 2 || g_filled) return e;
-        g_middle = NSMakePoint(e.locationInWindow.x, w.frame.size.height - e.locationInWindow.y);
-        g_pressed = true;
-        return nil;
-    }];
-}
-
 // Tells a place, from the top left of the window, and how large the window is.
 static void tell_spot(NSPoint at, double *out) {
     NSSize s = g_view.superview.bounds.size;
     out[0] = at.x; out[1] = at.y; out[2] = s.width; out[3] = s.height;
-}
-int32_t klisha_middle(double *out, uint64_t room) {
-    bool was = g_pressed && room >= 4;
-    if (was) tell_spot(g_middle, out);
-    g_pressed = false;
-    return was;
 }
 // Where the pointer is now.
 void klisha_pointer(double *out, uint64_t room) {
@@ -408,7 +389,6 @@ static void take_drops(NSWindow *w) {
 
 static void set_up(NSWindow *w) {
     hear_edges(w);
-    hear_middle(w);
     take_drops(w);
     // The window asks what its delegate can do only when it gets one.
     id boss = w.delegate;

@@ -155,8 +155,6 @@ pub struct App {
     pub held: bool = false
     /// Whether the pointer holds the volume.
     pub louder: bool = false
-    /// How many times as fast the film plays.
-    pub speed: f64 = 1.0
     pub menu: Option<Menu> = .None
     pub settings: Settings = Settings {}
     /// The page of the settings that is open.
@@ -367,7 +365,7 @@ pub fn update(mut a: App, move msg: Msg) {
         }
         .Words => { a.settings.words = !a.settings.words; a.changed = true; if a.page is .Some(_) { a.page = .Some(.Main) } }
         .Track(i) => { a.now.track = i; a.page = .Some(.Main); if !a.settings.words { a.settings.words = true; a.changed = true } }
-        .Speed(to) => { a.speed = to; a.page = .Some(.Main) }
+        .Speed(to) => { a.settings.speed = to; a.changed = true; a.page = .Some(.Main) }
         // Sound that comes back can be heard.
         .Mute => { a.settings.muted = !a.settings.muted; a.settings.sound = std.num.max(a.settings.sound, 0.1); a.changed = true }
         .Loud { to, held } => {

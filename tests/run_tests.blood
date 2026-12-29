@@ -85,7 +85,6 @@ priv layer Staged: Jobs, Player, Desk, Director {
     fn choose() -> str { "/films/holiday.mov" }
     fn dropped() -> Vec<str> { [] }
     fn dragged() -> bool { false }
-    fn middle() -> Option<Spot> { .None }
     fn space() -> bool { false }
     fn held() -> bool { std.sync.Shared.with_mutex(s, { mut s => s.held }) }
     fn carry() { std.sync.Shared.with_mutex(s, { mut s => s.carried += 1 }) }
@@ -383,6 +382,15 @@ test "the volume is kept once it is let go of" {
         turn(mut a, mut w)
         let next = App { settings: Settings.load("/s/settings.json") }
         assert next.volume() == 0.0 && next.settings.sound == 0.3
+    }
+}
+
+test "the speed is kept for the next run" {
+    provide { Staged, std.sys.Clock.Test, std.sys.MemFs } {
+        let (a, w) = (App {}, Work { cache: "/w", settings: "/s/settings.json" })
+        update(mut a, .Speed(1.75))
+        turn(mut a, mut w)
+        assert Settings.load("/s/settings.json").speed == 1.75
     }
 }
 

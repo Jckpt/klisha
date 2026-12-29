@@ -211,6 +211,3 @@ void klisha_reveal(const uint8_t *p, uint64_t n) {
     char *file = text(p, n);
     if (!thread(show_file, file)) free(file);
 }
-
-// Blood hears of the middle button by itself.
-int32_t klisha_middle(double *out, uint64_t room) { (void)out; (void)room; return 0; }

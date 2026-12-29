@@ -245,7 +245,7 @@ priv fn draw_tab(mut v: ui.View<Msg>, a: App, key: str, id: u64, i: Option<u64>,
         let look = v.style(ui.Style { bg: .Some(if bare { ui.Color.clear() } else { rgb(ground(on, over)) }), radius: 8.0, font: silent() })
         if i is .Some(i) { v.button_box("press", name, .Fill, .Fill, look, .Tab(.Go(i))) }
         if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
-        if i is .Some(i) && !std.os.macos() { v.on_input { move ev => if ev.kind is .Down { button: .Middle, .. } { .Send(.Tab(.Shut(i))) } else { .Pass } } }
+        if i is .Some(i) { v.on_input { move ev => if ev.kind is .Down { button: .Middle, .. } { .Send(.Tab(.Shut(i))) } else { .Pass } } }
         if !smokes() { draw_coat(mut v, doing, w) }
         // The narrow ones have only their sign, and the open one only its cross.
         let rest: f32 = 10.0 + 17.0 + 8.0 + 26.0
